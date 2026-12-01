@@ -1,0 +1,52 @@
+from contextlib import contextmanager
+from datetime import datetime
+from os import getenv
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import Session
+
+from .catalog import CATALOG, CATEGORIES
+from .models import Base, Clock, Product
+
+
+def build_engine(url):
+    engine = create_engine(url)
+
+    @event.listens_for(engine, "connect")
+    def configure(connection, _):
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=10000")
+
+    return engine
+
+
+@contextmanager
+def transaction(engine, *, write=False):
+    with Session(engine) as db, db.begin():
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield db
+
+
+def initialize(engine):
+    with transaction(engine, write=True) as db:
+        Base.metadata.create_all(db.connection())
+        if not db.get(Clock, 1):
+            db.add(
+                Clock(id=1, today=datetime.now(ZoneInfo("Asia/Yekaterinburg")).date())
+            )
+        if db.scalar(select(Product.id).limit(1)) is None:
+            db.add_all(
+                Product(
+                    name=name,
+                    category=CATEGORIES[category],
+                    price=rubles * 100,
+                    image=image,
+                    detail=detail,
+                )
+                for name, category, rubles, image, detail in CATALOG
+            )
+
+
+def engine_from_env():
+    return build_engine(getenv("PARTLY_DB_URL", "sqlite:///./partly.sqlite3"))

@@ -1,0 +1,532 @@
+from contextlib import asynccontextmanager
+from os import getenv
+from secrets import token_hex
+from typing import Annotated, Literal
+
+from dotenv import load_dotenv
+from fastapi import BackgroundTasks, Cookie, FastAPI, Header, HTTPException, Response
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import delete, func, select
+
+from .agents import UNDERWRITER
+from .auth import (
+    COOKIE,
+    current_user,
+    password_hash,
+    session_digest,
+    start_session,
+    verify,
+)
+from .catalog import CATEGORIES
+from .database import build_engine, engine_from_env, initialize, transaction
+from .evaluation import evaluation
+from .finance import (
+    checkout,
+    create_wallet,
+    idempotent,
+    items_for,
+    overview,
+    pay,
+    payment_row,
+    post,
+    profile,
+    today,
+)
+from .models import (
+    Installment,
+    Ledger,
+    Login,
+    Notice,
+    Order,
+    Product,
+    Quote,
+    Selection,
+    TelegramLink,
+    User,
+    Wallet,
+)
+from .risk import Rules
+from .simulation import advance, balance_event, enrich_notices, reset_demo
+from .telegram import configured_bot, pairing_link
+
+load_dotenv()
+
+Token = Annotated[str | None, Cookie(alias=COOKIE)]
+Key = Annotated[str, Header(alias="Idempotency-Key", min_length=16, max_length=80)]
+Amount = Annotated[int, Field(gt=0, le=100_000_000, strict=True)]
+
+
+class Credentials(BaseModel):
+    email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=200)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class Registration(Credentials):
+    name: str = Field(min_length=1, max_length=60, pattern=r"\S")
+
+
+class Basket(BaseModel):
+    product_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(
+        min_length=1, max_length=32
+    )
+
+    @model_validator(mode="after")
+    def unique_items(self):
+        if len(set(self.product_ids)) != len(self.product_ids):
+            raise ValueError("Товар указан повторно")
+        return self
+
+
+class Checkout(Basket):
+    method: Literal["wallet", "bnpl"]
+
+
+class TopUp(BaseModel):
+    amount: Amount
+
+
+class SimulationEvent(BaseModel):
+    kind: Literal["income", "expense", "drain", "reset"]
+    amount: Amount | None = None
+
+    @model_validator(mode="after")
+    def valid_amount(self):
+        if (self.kind in ("income", "expense")) != (self.amount is not None):
+            raise ValueError("Укажите сумму для дохода или расхода")
+        return self
+
+
+def user_row(user):
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "is_admin": user.is_admin,
+        "is_demo": user.is_demo,
+        "telegram_linked": bool(user.telegram_chat),
+    }
+
+
+def create_app(url=None):
+    engine = build_engine(url) if url else engine_from_env()
+    rules = Rules.from_env()
+    demo_enabled = getenv("PARTLY_DEMO_ENABLED", "true").lower() == "true"
+    secure_cookie = getenv("PARTLY_COOKIE_SECURE", "false").lower() == "true"
+
+    @asynccontextmanager
+    async def lifespan(_):
+        initialize(engine)
+        password = getenv("PARTLY_ADMIN_PASSWORD")
+        if password:
+            if len(password) < 12:
+                raise ValueError(
+                    "PARTLY_ADMIN_PASSWORD must contain at least 12 characters"
+                )
+            with transaction(engine, write=True) as db:
+                admin = db.scalar(select(User).where(User.email == "admin@partly.test"))
+                if not admin:
+                    admin = User(
+                        email="admin@partly.test",
+                        name="Администратор",
+                        password=password_hash(password),
+                        is_admin=True,
+                    )
+                    db.add(admin)
+                    db.flush()
+                    create_wallet(db, admin.id, demo=False)
+                elif not verify(password, admin.password):
+                    admin.password = password_hash(password)
+                    db.execute(delete(Login).where(Login.user_id == admin.id))
+        try:
+            yield
+        finally:
+            engine.dispose()
+
+    app = FastAPI(title="Partly", lifespan=lifespan)
+
+    @app.get("/api/status")
+    def status():
+        return {
+            "demo_enabled": demo_enabled,
+            "telegram_enabled": bool(configured_bot()),
+        }
+
+    @app.post("/api/telegram/link")
+    def telegram_link(token: Token = None):
+        bot = configured_bot()
+        if not bot:
+            raise HTTPException(404, "Уведомления в Telegram отключены")
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            return {"url": pairing_link(db, user, bot)}
+
+    @app.delete("/api/telegram/link")
+    def telegram_unlink(token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            user.telegram_chat = None
+            db.execute(delete(TelegramLink).where(TelegramLink.user_id == user.id))
+            return {"linked": False}
+
+    @app.get("/api/me")
+    def me(token: Token = None):
+        with transaction(engine) as db:
+            return user_row(current_user(db, token))
+
+    @app.post("/api/auth/register", status_code=201)
+    def register(data: Registration, response: Response, token: Token = None):
+        email = data.email.lower()
+        if email.endswith("@partly.test"):
+            raise HTTPException(422, "Этот домен зарезервирован для демонстрации")
+        encoded = password_hash(data.password)
+        with transaction(engine, write=True) as db:
+            if db.scalar(select(User.id).where(User.email == email)):
+                raise HTTPException(409, "Аккаунт с таким адресом уже существует")
+            user = User(email=email, name=data.name.strip(), password=encoded)
+            db.add(user)
+            db.flush()
+            create_wallet(db, user.id, demo=False)
+            start_session(db, response, user, secure_cookie, token)
+            return user_row(user)
+
+    @app.post("/api/auth/login")
+    def login(data: Credentials, response: Response, token: Token = None):
+        email = data.email.lower()
+        with transaction(engine) as db:
+            user = db.scalar(select(User).where(User.email == email))
+            stored = user.password if user and not user.is_demo else None
+        dummy = "0" * 32 + ":" + "0" * 128
+        if not verify(data.password, stored or dummy) or not stored:
+            raise HTTPException(401, "Неверная почта или пароль")
+        with transaction(engine, write=True) as db:
+            user = db.scalar(select(User).where(User.email == email))
+            if user.password != stored:
+                raise HTTPException(401, "Войдите с новым паролем")
+            start_session(db, response, user, secure_cookie, token)
+            return user_row(user)
+
+    @app.post("/api/auth/demo")
+    def demo(response: Response, token: Token = None):
+        if not demo_enabled:
+            raise HTTPException(404, "Демо отключено")
+        with transaction(engine, write=True) as db:
+            user = User(
+                email=f"demo-{token_hex(8)}@partly.test",
+                name="Гость",
+                password="",
+                is_demo=True,
+            )
+            db.add(user)
+            db.flush()
+            create_wallet(db, user.id, demo=True)
+            start_session(db, response, user, secure_cookie, token)
+            return user_row(user)
+
+    @app.post("/api/auth/logout", status_code=204)
+    def logout(response: Response, token: Token = None):
+        if token:
+            with transaction(engine, write=True) as db:
+                db.execute(delete(Login).where(Login.digest == session_digest(token)))
+        response.delete_cookie(COOKIE, secure=secure_cookie)
+
+    @app.get("/api/products")
+    def products(
+        q: str = "",
+        category: str = "",
+        sort: Literal["popular", "asc", "desc"] = "popular",
+    ):
+        with transaction(engine) as db:
+            query = select(Product)
+            if q.strip():
+                term = q.strip().casefold()
+                # SQLite's default LIKE folds ASCII only. The bounded seed catalog fits in memory.
+                ids = [
+                    p.id
+                    for p in db.scalars(query)
+                    if term in f"{p.name} {p.category} {p.detail}".casefold()
+                ]
+                query = query.where(Product.id.in_(ids))
+            if category:
+                query = query.where(Product.category == category)
+            if sort != "popular":
+                query = query.order_by(
+                    Product.price.asc() if sort == "asc" else Product.price.desc()
+                )
+            rows = db.scalars(query.order_by(Product.id))
+            return {
+                "categories": CATEGORIES,
+                "products": [
+                    {
+                        "id": p.id,
+                        "name": p.name,
+                        "category": p.category,
+                        "price": p.price,
+                        "detail": p.detail,
+                        "image": p.image,
+                        "first": (p.price + rules.installments - 1)
+                        // rules.installments,
+                        "count": rules.installments,
+                    }
+                    for p in rows
+                ],
+            }
+
+    @app.get("/api/overview")
+    def dashboard(token: Token = None):
+        with transaction(engine) as db:
+            return overview(db, current_user(db, token), rules)
+
+    @app.post("/api/wallet/top-up")
+    def topup(data: TopUp, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+
+            def execute():
+                wallet = db.get(Wallet, user.id)
+                post(db, wallet, data.amount, "topup", today(db))
+                return {"balance": wallet.balance}
+
+            return idempotent(db, user.id, key, ["topup", data.amount], execute)
+
+    @app.get("/api/selections")
+    def selections(token: Token = None):
+        with transaction(engine) as db:
+            user = current_user(db, token)
+            result = {"cart": [], "favorite": []}
+            for row in db.scalars(
+                select(Selection).where(Selection.user_id == user.id)
+            ):
+                result[row.kind].append(row.product_id)
+            return result
+
+    @app.put("/api/selections/{kind}/{product_id}")
+    def selection(
+        kind: Literal["cart", "favorite"],
+        product_id: int,
+        selected: bool,
+        token: Token = None,
+    ):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            if not db.get(Product, product_id):
+                raise HTTPException(404, "Товар не найден")
+            row = db.get(Selection, (user.id, product_id, kind))
+            if selected and not row:
+                db.add(Selection(user_id=user.id, product_id=product_id, kind=kind))
+            if row and not selected:
+                db.delete(row)
+            return {"selected": selected}
+
+    @app.post("/api/quote")
+    def quote(data: Basket, token: Token = None):
+        with transaction(engine) as db:
+            user = current_user(db, token)
+            user_id, day = user.id, today(db)
+            items = items_for(db, data.product_ids)
+            snapshot = profile(db, user_id)
+        total = sum(item["price"] for item in items)
+        agent = UNDERWRITER.invoke(
+            {"profile": snapshot, "price": total, "rules": rules}
+        )
+        result = {
+            **agent["decision"],
+            "text": agent["text"],
+            "mode": agent["mode"],
+            "items": items,
+            "total": total,
+        }
+        with transaction(engine, write=True) as db:
+            db.add(Quote(user_id=user_id, day=day, decision=result))
+        return result
+
+    @app.post("/api/checkout")
+    def buy(data: Checkout, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            return idempotent(
+                db,
+                user.id,
+                key,
+                ["buy", data.method, data.product_ids],
+                lambda: checkout(db, user.id, data.product_ids, data.method, rules),
+            )
+
+    @app.post("/api/payments/{payment_id}")
+    def pay_one(payment_id: int, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+
+            def execute():
+                payment = db.scalar(
+                    select(Installment)
+                    .join(Order)
+                    .where(Installment.id == payment_id, Order.user_id == user.id)
+                )
+                if not payment:
+                    raise HTTPException(404, "Платёж не найден")
+                pay(db, db.get(Wallet, user.id), payment, today(db))
+                row = payment_row(payment)
+                return {
+                    **row,
+                    "due": row["due"].isoformat(),
+                    "paid": row["paid"].isoformat(),
+                }
+
+            return idempotent(db, user.id, key, ["pay", payment_id], execute)
+
+    @app.post("/api/orders/{order_id}/repay")
+    def repay_order(order_id: int, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+
+            def execute():
+                order = db.get(Order, order_id)
+                if not order or order.user_id != user.id or order.method != "bnpl":
+                    raise HTTPException(404, "Рассрочка не найдена")
+                scheduled = list(
+                    db.scalars(
+                        select(Installment)
+                        .where(
+                            Installment.order_id == order.id, Installment.paid.is_(None)
+                        )
+                        .order_by(Installment.number)
+                    )
+                )
+                wallet = db.get(Wallet, user.id)
+                total = sum(payment.amount for payment in scheduled)
+                if wallet.balance < total:
+                    raise HTTPException(
+                        409, "Недостаточно средств для полного погашения"
+                    )
+                day = today(db)
+                for payment in scheduled:
+                    pay(db, wallet, payment, day)
+                return {"paid": total, "balance": wallet.balance}
+
+            return idempotent(db, user.id, key, ["repay", order_id], execute)
+
+    @app.post("/api/notices/{notice_id}/read")
+    def read_notice(notice_id: int, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            notice = db.get(Notice, notice_id)
+            if not notice or notice.user_id != user.id:
+                raise HTTPException(404, "Уведомление не найдено")
+            notice.read = True
+            return {"read": True}
+
+    @app.get("/api/admin")
+    def admin_dashboard(token: Token = None):
+        with transaction(engine) as db:
+            current_user(db, token, admin=True)
+            quotes = list(
+                db.scalars(select(Quote).order_by(Quote.id.desc()).limit(100))
+            )
+            notices = list(
+                db.scalars(select(Notice).order_by(Notice.id.desc()).limit(100))
+            )
+            open_payments = (
+                select(Installment, Order).join(Order).where(Installment.paid.is_(None))
+            )
+            active_orders = db.execute(
+                select(Order, func.sum(Installment.amount))
+                .join(Installment)
+                .where(Installment.paid.is_(None))
+                .group_by(Order.id)
+                .order_by(Order.id.desc())
+                .limit(100)
+            )
+            return {
+                "today": today(db),
+                "users": [
+                    user_row(u)
+                    for u in db.scalars(select(User).order_by(User.id.desc()))
+                ],
+                "evaluation": evaluation(),
+                "quotes": [
+                    {"id": q.id, "user_id": q.user_id, "day": q.day, **q.decision}
+                    for q in quotes
+                ],
+                "notices": [
+                    {
+                        "id": n.id,
+                        "user_id": n.user_id,
+                        "day": n.day,
+                        "mode": n.mode,
+                        "text": n.text,
+                    }
+                    for n in notices
+                ],
+                "active": db.scalar(
+                    select(func.count(func.distinct(Installment.order_id))).where(
+                        Installment.paid.is_(None)
+                    )
+                ),
+                "overdue": db.scalar(
+                    select(func.count(Installment.id)).where(
+                        Installment.paid.is_(None), Installment.failed_on.is_not(None)
+                    )
+                ),
+                "active_orders": [
+                    {
+                        "id": order.id,
+                        "user_id": order.user_id,
+                        "items": order.items,
+                        "debt": debt,
+                    }
+                    for order, debt in active_orders
+                ],
+                "overdue_payments": [
+                    {**payment_row(payment), "user_id": order.user_id}
+                    for payment, order in db.execute(
+                        open_payments.where(Installment.failed_on.is_not(None))
+                        .order_by(Installment.due, Installment.id)
+                        .limit(100)
+                    )
+                ],
+                "ledger": [
+                    {
+                        "id": row.id,
+                        "user_id": row.user_id,
+                        "kind": row.kind,
+                        "amount": row.amount,
+                        "day": row.day,
+                    }
+                    for row in db.scalars(
+                        select(Ledger).order_by(Ledger.id.desc()).limit(100)
+                    )
+                ],
+            }
+
+    @app.post("/api/admin/advance")
+    def advance_week(key: Key, tasks: BackgroundTasks, token: Token = None):
+        with transaction(engine, write=True) as db:
+            admin = current_user(db, token, admin=True)
+            result = idempotent(db, admin.id, key, ["advance"], lambda: advance(db))
+            tasks.add_task(enrich_notices, engine, result["notices"])
+            return {"today": result["today"]}
+
+    @app.post("/api/admin/users/{user_id}/event")
+    def simulate(user_id: int, data: SimulationEvent, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            admin = current_user(db, token, admin=True)
+            user = db.get(User, user_id)
+            if not user or not user.is_demo:
+                raise HTTPException(404, "Демонстрационный профиль не найден")
+
+            def execute():
+                if data.kind == "reset":
+                    reset_demo(db, user)
+                    return {"balance": db.get(Wallet, user.id).balance}
+                return balance_event(
+                    db, db.get(Wallet, user.id), data.kind, data.amount
+                )
+
+            return idempotent(
+                db, admin.id, key, [user_id, data.kind, data.amount], execute
+            )
+
+    return app
+
+
+app = create_app()

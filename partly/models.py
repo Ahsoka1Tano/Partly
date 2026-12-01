@@ -1,0 +1,141 @@
+from datetime import date
+from typing import ClassVar
+
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(unique=True)
+    name: Mapped[str]
+    password: Mapped[str]
+    is_admin: Mapped[bool] = mapped_column(default=False)
+    is_demo: Mapped[bool] = mapped_column(default=False)
+    telegram_chat: Mapped[str | None] = mapped_column(unique=True)
+
+
+class Login(Base):
+    __tablename__ = "logins"
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    expires: Mapped[int]
+
+
+class TelegramLink(Base):
+    __tablename__ = "telegram_links"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    digest: Mapped[str] = mapped_column(unique=True)
+    expires: Mapped[int]
+
+
+class Wallet(Base):
+    __tablename__ = "wallets"
+    __table_args__ = (CheckConstraint("balance >= 0"),)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    balance: Mapped[int] = mapped_column(default=0)
+    income: Mapped[int]
+    expenses: Mapped[int]
+
+
+class Product(Base):
+    __tablename__ = "products"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    category: Mapped[str]
+    price: Mapped[int]
+    detail: Mapped[str]
+    image: Mapped[int]
+
+
+class Selection(Base):
+    __tablename__ = "selections"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(primary_key=True)
+
+
+class Quote(Base):
+    __tablename__ = "quotes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    day: Mapped[date]
+    decision: Mapped[dict] = mapped_column(JSON)
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    __table_args__: ClassVar = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    day: Mapped[date]
+    items: Mapped[list[dict]] = mapped_column(JSON)
+    total: Mapped[int]
+    method: Mapped[str]
+
+
+class Installment(Base):
+    __tablename__ = "installments"
+    __table_args__ = (
+        UniqueConstraint("order_id", "number"),
+        CheckConstraint("amount > 0"),
+        {"sqlite_autoincrement": True},
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    number: Mapped[int]
+    amount: Mapped[int]
+    due: Mapped[date]
+    paid: Mapped[date | None]
+    failed_on: Mapped[date | None]
+
+
+class Ledger(Base):
+    __tablename__ = "ledger"
+    __table_args__ = (
+        UniqueConstraint("installment_id"),
+        CheckConstraint("amount != 0"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    amount: Mapped[int]
+    kind: Mapped[str]
+    day: Mapped[date]
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"))
+    installment_id: Mapped[int | None] = mapped_column(ForeignKey("installments.id"))
+
+
+class Notice(Base):
+    __tablename__ = "notices"
+    __table_args__ = (
+        UniqueConstraint("installment_id", "kind"),
+        {"sqlite_autoincrement": True},
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    installment_id: Mapped[int] = mapped_column(ForeignKey("installments.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    day: Mapped[date]
+    kind: Mapped[str]
+    text: Mapped[str]
+    mode: Mapped[str]
+    read: Mapped[bool] = mapped_column(default=False)
+    telegram_attempted: Mapped[bool] = mapped_column(default=False)
+
+
+class Clock(Base):
+    __tablename__ = "clock"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    today: Mapped[date]
+
+
+class Operation(Base):
+    __tablename__ = "operations"
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(primary_key=True)
+    fingerprint: Mapped[str]
+    result: Mapped[dict] = mapped_column(JSON)
