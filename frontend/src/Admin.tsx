@@ -1,6 +1,7 @@
-import { ArrowLeft, CalendarDays, FlaskConical, RefreshCw } from 'lucide-react'
+import { ArrowLeft, CircleAlert, CircleCheck, FastForward, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Item, type Ledger, type Payment, type User } from './api'
+import { Logo } from './ui'
 
 type AdminData = {
   today: string; users: User[]; active: number; overdue: number
@@ -25,7 +26,7 @@ export function Admin({ back }: { back: () => void }) {
   async function load() { setData(await api<AdminData>('/admin')) }
   useEffect(() => { void load().catch(() => setError('Не удалось загрузить панель управления.')) }, [])
 
-  async function execute(path?: string, payload?: object) {
+  async function execute(path?: string, payload?: object, done = 'Событие обработано') {
     if (locked.current) return
     locked.current = true
     setPending(true)
@@ -37,7 +38,7 @@ export function Admin({ back }: { back: () => void }) {
         if (operation.current?.fingerprint !== fingerprint) operation.current = { fingerprint, key: crypto.randomUUID() }
         await api(path, 'POST', payload, operation.current.key)
         operation.current = null
-        setSuccess('Событие обработано')
+        setSuccess(done)
       }
       await load()
     } catch (problem) {
@@ -52,54 +53,101 @@ export function Admin({ back }: { back: () => void }) {
   const validAmount = amountInKopecks > 0 && amountInKopecks <= 100_000_000
   const eventPath = `/admin/users/${userId}/event`
   const approved = data?.quotes.filter((quote) => quote.approved).length ?? 0
+  const share = data && data.evaluation.total ? Math.round(data.evaluation.correct / data.evaluation.total * 100) : 0
 
-  return <main className="wrapper main admin">
-    <button className="link back" onClick={back}><ArrowLeft size={17} /> Вернуться в Partly</button>
-    <div className="section-heading"><h1>Панель управления</h1><button className="button secondary" onClick={() => void execute()} disabled={pending}><RefreshCw size={17} /> Обновить</button></div>
-    {error && <p className="error" role="alert">{error}</p>}
-    {success && <p className="message" role="status">{success}</p>}
-    {!data && !error && <p role="status">Загружаем данные…</p>}
-    {data && <>
-      <div className="metrics">
-        <article className="metric"><span>Виртуальная дата</span><strong>{day(data.today)}</strong></article>
-        <article className="metric"><span>Активные рассрочки</span><strong>{data.active}</strong></article>
-        <article className="metric"><span>Просроченные платежи</span><strong>{data.overdue}</strong></article>
-        <article className="metric"><span>Одобрено / отклонено</span><strong>{approved} / {data.quotes.length - approved}</strong><small>Последние {data.quotes.length} решений</small></article>
-      </div>
-      <div className="split-panels section">
-        <section className="panel"><div className="panel-title"><h2>Время и автоплатежи</h2><CalendarDays size={21} /></div>
-          <p>Переход на неделю вперёд запускает списания в срок, обрабатывает просрочки и создаёт напоминания.</p>
-          <button className="button primary" onClick={() => void execute('/admin/advance')} disabled={pending}>Следующая неделя</button>
+  return <div className="admin">
+    <header className="admin-top"><div className="wrapper admin-top-inner">
+      <button className="link light" onClick={back}><ArrowLeft size={17} />Вернуться в Partly</button>
+      <span className="logo small light"><Logo />Partly<em>пульт</em></span>
+      <button className="button ghost-light small" onClick={() => void execute()} disabled={pending}><RefreshCw size={16} />Обновить</button>
+    </div></header>
+
+    <main className="wrapper main">
+      {error && <p className="error" role="alert"><CircleAlert size={18} />{error}</p>}
+      {success && <p className="toast" role="status"><CircleCheck size={18} />{success}</p>}
+      {!data && !error && <p className="muted loading" role="status">Загружаем данные…</p>}
+      {data && <>
+        <section className="clock">
+          <div>
+            <span className="clock-label">Виртуальная дата</span>
+            <strong className="clock-date">{day(data.today)}</strong>
+            <p>Переход на неделю вперёд проводит автоплатежи, отмечает просрочки и отправляет напоминания.</p>
+          </div>
+          <button className="button primary large" onClick={() => void execute('/admin/advance', undefined, 'Неделя прошла')} disabled={pending}><FastForward size={19} />Следующая неделя</button>
+          <dl className="clock-stats">
+            <div><dt>Активные рассрочки</dt><dd>{data.active}</dd></div>
+            <div className={data.overdue ? 'alert' : ''}><dt>Просроченные платежи</dt><dd>{data.overdue}</dd></div>
+            <div><dt>Одобрено из последних заявок</dt><dd>{approved} из {data.quotes.length}</dd></div>
+          </dl>
         </section>
-        <section className="panel"><div className="panel-title"><h2>Демонстрационный профиль</h2><FlaskConical size={21} /></div>
-          {demos.length ? <div className="form"><label>Профиль<select value={userId} onChange={(event) => setTarget(Number(event.target.value))}>
-            {demos.map((user) => <option value={user.id} key={user.id}>{user.name} №{user.id}</option>)}</select></label>
-            <label>Сумма в рублях<input type="number" min="0.01" max="1000000" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
-            <div className="actions"><button className="button secondary" disabled={pending || !validAmount} onClick={() => void execute(eventPath, { kind: 'income', amount: amountInKopecks })}>Начислить доход</button>
-              <button className="button secondary" disabled={pending || !validAmount} onClick={() => void execute(eventPath, { kind: 'expense', amount: amountInKopecks })}>Списать расход</button>
-              <button className="button secondary" disabled={pending} onClick={() => void execute(eventPath, { kind: 'drain' })}>Обнулить баланс</button>
-              <button className="button secondary" disabled={pending} onClick={() => { if (window.confirm('Очистить покупки и операции этого демонстрационного профиля?')) void execute(eventPath, { kind: 'reset' }) }}>Сбросить профиль</button></div>
-          </div> : <p className="muted">Создайте демонстрационный профиль в отдельном окне браузера.</p>}
-        </section>
-      </div>
-      <div className="split-panels section">
-        <section className="panel"><h2>Проверка решений</h2><p>{data.evaluation.correct} из {data.evaluation.total} совпали с ожидаемыми решениями.</p><p className="muted">Учебные заявки, стандартные настройки оценки.</p></section>
-        <section className="panel"><h2>Активные рассрочки</h2>{data.active_orders.map((order) => <div className="entry" key={order.id}>
-          <div><strong>{order.items.map((item) => item.name).join(', ')}</strong><small>Заказ №{order.id} · Профиль №{order.user_id}</small></div><strong className="entry-end">{money(order.debt)}</strong>
-        </div>)}{!data.active_orders.length && <p className="muted">Активных рассрочек пока нет.</p>}</section>
-        <section className="panel"><h2>Просроченные платежи</h2>{data.overdue_payments.map((payment) => <div className="entry" key={payment.id}>
-          <div><strong>Заказ №{payment.order_id} · Взнос {payment.number}</strong><small>Профиль №{payment.user_id} · {day(payment.due)}</small></div><strong className="entry-end">{money(payment.amount)}</strong>
-        </div>)}{!data.overdue_payments.length && <p className="muted">Просроченных платежей пока нет.</p>}</section>
-        <section className="panel"><h2>Решения по заявкам</h2>{data.quotes.map((quote) => <div className="entry" key={quote.id}><div>
-          <strong>{quote.approved ? 'Одобрено' : 'Отклонено'} · {money(quote.total)}</strong><small>Профиль №{quote.user_id} · {day(quote.day)} · {mode(quote.mode)}</small><p>{quote.text}</p>
-        </div></div>)}{!data.quotes.length && <p className="muted">Заявок пока нет.</p>}</section>
-        <section className="panel"><h2>Напоминания</h2>{data.notices.map((notice) => <div className="entry" key={notice.id}><div>
-          <strong>{notice.text}</strong><small>Профиль №{notice.user_id} · {day(notice.day)} · {mode(notice.mode)}</small>
-        </div></div>)}{!data.notices.length && <p className="muted">Напоминаний пока нет.</p>}</section>
-        <section className="panel"><h2>Пользователи</h2>{data.users.map((user) => <div className="entry" key={user.id}><div><strong>{user.name} №{user.id}</strong><small>{user.is_admin ? 'Администратор' : user.is_demo ? 'Демонстрационный профиль' : user.email}</small></div></div>)}</section>
-        <section className="panel"><h2>Финансовые операции</h2>{data.ledger.map((entry) => <div className="entry" key={entry.id}><div><strong>{ledgerLabels[entry.kind]}</strong><small>Профиль №{entry.user_id} · {day(entry.day)}</small></div><strong className="entry-end">{money(entry.amount)}</strong></div>)}
-          {!data.ledger.length && <p className="muted">Операций пока нет.</p>}</section>
-      </div>
-    </>}
-  </main>
+
+        <div className="duo section">
+          <section className="card">
+            <h2>Проверка андеррайтера</h2>
+            <p className="eval-score"><strong>{data.evaluation.correct} из {data.evaluation.total}</strong><span>{share}% решений совпали с эталоном</span></p>
+            <div className="eval-grid" role="img" aria-label={`${data.evaluation.correct} верных решений из ${data.evaluation.total}`}>
+              {Array.from({ length: data.evaluation.total }, (_, index) => <i key={index} className={index < data.evaluation.correct ? 'ok' : 'miss'} />)}
+            </div>
+            <p className="muted fine">Учебные заявки из partly/reference_cases.csv, цель кейса не ниже 90%.</p>
+          </section>
+
+          <section className="card">
+            <h2>Демо-профиль</h2>
+            {demos.length ? <div className="form">
+              <label>Профиль<select value={userId} onChange={(event) => setTarget(Number(event.target.value))}>
+                {demos.map((user) => <option value={user.id} key={user.id}>{user.name}, №{user.id}</option>)}</select></label>
+              <label>Сумма, ₽<input type="number" min="0.01" max="1000000" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+              <div className="row-actions">
+                <button className="button ghost" disabled={pending || !validAmount} onClick={() => void execute(eventPath, { kind: 'income', amount: amountInKopecks }, 'Доход начислен')}>Начислить доход</button>
+                <button className="button ghost" disabled={pending || !validAmount} onClick={() => void execute(eventPath, { kind: 'expense', amount: amountInKopecks }, 'Расход списан')}>Списать расход</button>
+                <button className="button ghost" disabled={pending} onClick={() => void execute(eventPath, { kind: 'drain' }, 'Баланс обнулён')}>Обнулить баланс</button>
+                <button className="button danger-ghost" disabled={pending} onClick={() => { if (window.confirm('Очистить покупки и операции этого демо-профиля?')) void execute(eventPath, { kind: 'reset' }, 'Профиль сброшен') }}>Сбросить профиль</button>
+              </div>
+            </div> : <p className="muted">Демо-профилей пока нет. Откройте Partly в другом окне браузера и войдите в демо.</p>}
+          </section>
+        </div>
+
+        <div className="admin-grid section">
+          <section className="card span-2"><h2>Решения по заявкам</h2>
+            {data.quotes.map((quote) => <div className="log-row" key={quote.id}>
+              <span className={`verdict-dot ${quote.approved ? 'ok' : 'miss'}`} aria-label={quote.approved ? 'Одобрено' : 'Отклонено'} />
+              <div><p>{quote.text}</p><small className="muted">Профиль №{quote.user_id}, {day(quote.day)}, сумма {money(quote.total)}, лимит {money(quote.limit)}<span className={`source ${quote.mode}`}>{mode(quote.mode)}</span></small></div>
+            </div>)}
+            {!data.quotes.length && <p className="muted">Заявок пока нет.</p>}
+          </section>
+          <section className="card"><h2>Просроченные платежи</h2>
+            {data.overdue_payments.map((payment) => <div className="log-row" key={payment.id}>
+              <div><strong>Заказ №{payment.order_id}, платёж {payment.number}</strong><small className="muted">Профиль №{payment.user_id}, срок {day(payment.due)}</small></div>
+              <strong className="end overdue-text">{money(payment.amount)}</strong>
+            </div>)}
+            {!data.overdue_payments.length && <p className="muted">Просрочек нет.</p>}
+          </section>
+          <section className="card"><h2>Активные рассрочки</h2>
+            {data.active_orders.map((order) => <div className="log-row" key={order.id}>
+              <div><strong>{order.items.map((item) => item.name).join(', ')}</strong><small className="muted">Заказ №{order.id}, профиль №{order.user_id}</small></div>
+              <strong className="end">{money(order.debt)}</strong>
+            </div>)}
+            {!data.active_orders.length && <p className="muted">Активных рассрочек нет.</p>}
+          </section>
+          <section className="card"><h2>Напоминания агента</h2>
+            {data.notices.map((notice) => <div className="log-row" key={notice.id}><div>
+              <p>{notice.text}</p><small className="muted">Профиль №{notice.user_id}, {day(notice.day)}<span className={`source ${notice.mode}`}>{mode(notice.mode)}</span></small>
+            </div></div>)}
+            {!data.notices.length && <p className="muted">Напоминаний пока нет.</p>}
+          </section>
+          <section className="card"><h2>Пользователи</h2>
+            {data.users.map((user) => <div className="log-row" key={user.id}><span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
+              <div><strong>{user.name}, №{user.id}</strong><small className="muted">{user.is_admin ? 'Администратор' : user.is_demo ? 'Демо-профиль' : user.email}</small></div></div>)}
+          </section>
+          <section className="card span-2"><h2>Финансовые операции</h2>
+            <div className="ledger">{data.ledger.map((entry) => <div className="ledger-row" key={entry.id}>
+              <span>{ledgerLabels[entry.kind] ?? entry.kind}</span><small className="muted">Профиль №{entry.user_id}, {day(entry.day)}</small>
+              <strong className={entry.amount > 0 ? 'plus' : ''}>{entry.amount > 0 ? '+' : ''}{money(entry.amount)}</strong>
+            </div>)}</div>
+            {!data.ledger.length && <p className="muted">Операций пока нет.</p>}
+          </section>
+        </div>
+      </>}
+    </main>
+  </div>
 }

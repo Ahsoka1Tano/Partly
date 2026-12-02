@@ -1,0 +1,75 @@
+import { X } from 'lucide-react'
+import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
+import { money, type Overview, type Payment, type Product } from './api'
+
+export const statusLabels: Record<Payment['status'], string> = { paid: 'Оплачен', overdue: 'Просрочен', upcoming: 'Предстоит' }
+
+export function ProductImage({ product, className = '' }: { product: Pick<Product, 'image' | 'name'>; className?: string }) {
+  const position = `${(product.image % 4) * 100 / 3}% ${Math.floor(product.image / 4) * 100 / 3}%`
+  return <div className={`product-image ${className}`} role="img" aria-label={product.name} style={{ backgroundPosition: position }} />
+}
+
+export const addDays = (iso: string, days: number) => {
+  const date = new Date(iso + 'T12:00:00')
+  date.setDate(date.getDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+export const shortDay = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }).replace('.', '')
+
+export type Part = { amount: number; due?: string; status: Payment['status'] | 'draft'; caption?: string }
+
+/** Signature element: a purchase drawn as its parts. */
+export function Ribbon({ parts, size = 'md', animate = false, label }: { parts: Part[]; size?: 'sm' | 'md' | 'lg'; animate?: boolean; label?: string }) {
+  return <ol className={`ribbon ribbon-${size} ${animate ? 'ribbon-animate' : ''}`} aria-label={label ?? 'График платежей'}>
+    {parts.map((part, index) => <li key={index} className={`part part-${part.status}`} style={{ '--i': index } as CSSProperties}
+      aria-label={`Платёж ${index + 1}: ${money(part.amount)}${part.due ? ', ' + shortDay(part.due) : ''}${part.status in statusLabels ? ', ' + statusLabels[part.status as Payment['status']].toLowerCase() : ''}`}>
+      <i className="part-bar" />
+      {size !== 'sm' && <span className="part-text">
+        <b>{money(part.amount)}</b>
+        <small>{part.caption ?? (part.due ? shortDay(part.due) : `Часть ${index + 1}`)}</small>
+      </span>}
+    </li>)}
+  </ol>
+}
+
+export function Modal({ title, children, close, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => { ref.current?.showModal() }, [])
+  return <dialog ref={ref} className={`modal ${wide ? 'modal-wide' : ''}`} onCancel={close}>
+    <div className="modal-head"><h2>{title}</h2><button className="icon" aria-label="Закрыть" onClick={close}><X size={20} /></button></div>
+    {children}
+  </dialog>
+}
+
+/** Mirrors the deterministic rule in partly/risk.py for display; the number shown last always comes from the API. */
+export function LimitChain({ overview }: { overview: Overview }) {
+  const { income, expenses, overdue, paid_late } = overview.profile
+  const free = Math.max(0, income - expenses)
+  const base = 2 * free
+  const afterLate = paid_late ? Math.floor(base * 3 / 4) : base
+  const steps: { label: string; value: string; tone?: string; op?: string }[] = [
+    { label: 'Доход в месяц', value: money(income) },
+    { label: 'Регулярные расходы', value: money(expenses), op: '−' },
+    { label: 'Свободный доход', value: money(free), op: '=' },
+    { label: 'Запас на рассрочки', value: '× 2', op: '' },
+  ]
+  if (paid_late) steps.push({ label: 'Была просрочка', value: '× 0,75', tone: 'warn' })
+  if (overview.debt) steps.push({ label: 'Текущий долг', value: money(overview.debt), op: '−' })
+  return <div className="chain">
+    <ol className="chain-steps">
+      {steps.map((step) => <li key={step.label} className={step.tone ?? ''}>
+        <span className="chain-value">{step.op && <span className="chain-op" aria-hidden="true">{step.op}</span>}{step.value}</span>
+        <span className="chain-label">{step.label}</span>
+      </li>)}
+    </ol>
+    <div className={`chain-result ${overdue ? 'blocked' : ''}`}>
+      <span>{overdue ? 'Лимит закрыт, пока есть просрочка' : 'Доступно для оплаты частями'}</span>
+      <strong>{money(overview.limit)}</strong>
+      {!overdue && afterLate > 0 && <small>{paid_late ? 'Лимит снижен на четверть из-за прошлой просрочки.' : 'Лимит растёт, когда вы гасите текущие рассрочки.'}</small>}
+    </div>
+  </div>
+}
+
+export function Logo() {
+  return <span className="logo-mark" aria-hidden="true"><i /><i /><i /><i /></span>
+}

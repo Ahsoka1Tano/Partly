@@ -1,35 +1,34 @@
 import {
-  ArrowDownLeft, ArrowLeft, ArrowRight, Bell, CalendarDays, ChartNoAxesColumn, ChevronRight,
-  CircleHelp, CreditCard, Grid2X2, Heart, House, Layers, Package, Plus, Search, Settings,
-  ShoppingBag, SlidersHorizontal, UserRound, Wallet, X,
+  ArrowLeft, Backpack, Bell, Bot, CalendarClock, ChartNoAxesColumn, ChevronRight, CircleAlert, CircleCheck,
+  Grid2X2, Headphones, Heart, House, Keyboard, Laptop, Layers, LogOut, NotebookPen, Package, Plus, Search,
+  Send, Shirt, ShieldCheck, ShoppingBag, Smartphone, Speaker, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Overview, type Payment, type Product, type Selections, type User } from './api'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
 import { Admin } from './Admin'
+import { addDays, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
 
 const emptySelections: Selections = { cart: [], favorite: [] }
 const sections = [
-  ['home', 'Главная', House], ['catalog', 'Маркетплейс', Grid2X2], ['orders', 'Мои покупки', Package],
-  ['installments', 'Рассрочки', Layers], ['payments', 'Платежи', CreditCard],
-  ['analytics', 'Аналитика', ChartNoAxesColumn], ['settings', 'Настройки', Settings],
+  ['home', 'Главная', House], ['catalog', 'Маркетплейс', Grid2X2], ['installments', 'Рассрочки', Layers],
+  ['payments', 'Платежи', CreditCard], ['orders', 'Покупки', Package], ['analytics', 'Аналитика', ChartNoAxesColumn],
 ] as const
+const categoryIcons: Record<string, typeof Smartphone> = {
+  'Смартфоны': Smartphone, 'Ноутбуки и компьютеры': Laptop, 'Наушники': Headphones, 'Компьютерная периферия': Keyboard,
+  'Электроника': Speaker, 'Одежда': Shirt, 'Аксессуары': Backpack, 'Товары для учёбы': NotebookPen,
+}
 const currentPage = () => window.location.hash.slice(1) || 'home'
 const go = (page: string) => { window.location.hash = page === 'home' ? '' : page }
-const labels = { paid: 'Оплачен', overdue: 'Просрочен', upcoming: 'Предстоит' }
-
-function ProductImage({ product }: { product: Product }) {
-  const position = `${(product.image % 4) * 100 / 3}% ${Math.floor(product.image / 4) * 100 / 3}%`
-  return <div className="product-image" role="img" aria-label={product.name} style={{ backgroundPosition: position }} />
+const todayIso = () => new Date().toISOString().slice(0, 10)
+const plural = (n: number, one: string, few: string, many: string) => {
+  const mod10 = n % 10, mod100 = n % 100
+  return mod10 === 1 && mod100 !== 11 ? one : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? few : many
 }
-
-function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => { ref.current?.showModal() }, [])
-  return <dialog ref={ref} className="modal" onCancel={close}>
-    <div className="panel-title"><h2>{title}</h2><button className="icon" aria-label="Закрыть" onClick={close}><X size={20} /></button></div>
-    {children}
-  </dialog>
+const splitAmounts = (total: number, count: number) => {
+  const base = Math.floor(total / count), rest = total % count
+  return Array.from({ length: count }, (_, index) => base + (index < rest ? 1 : 0))
 }
+const partCaption = (index: number) => index === 0 ? 'Сегодня' : undefined
 
 function AccountForm({ onUser, demo }: { onUser: (user: User) => Promise<void>; demo: boolean }) {
   const [signup, setSignup] = useState(false)
@@ -48,17 +47,18 @@ function AccountForm({ onUser, demo }: { onUser: (user: User) => Promise<void>; 
     } finally { setPending(false) }
   }
   return <>
+    {demo && <div className="demo-offer">
+      <p>Готовый профиль с доходом 60&nbsp;000&nbsp;₽ и балансом 25&nbsp;000&nbsp;₽. Подходит, чтобы сразу оформить первую покупку частями.</p>
+      <button className="button primary block" onClick={() => void submit()} disabled={pending}>Войти в демо-профиль</button>
+    </div>}
     <form className="form" onSubmit={submit}>
       {signup && <label>Имя<input name="name" required maxLength={60} autoComplete="name" /></label>}
       <label>Электронная почта<input name="email" type="email" required autoComplete="username" /></label>
       <label>Пароль<input name="password" type="password" minLength={8} required autoComplete={signup ? 'new-password' : 'current-password'} /></label>
-      <button className="button primary" disabled={pending}>{signup ? 'Зарегистрироваться' : 'Войти'}</button>
+      <button className="button dark block" disabled={pending}>{signup ? 'Создать аккаунт' : 'Войти'}</button>
     </form>
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="actions">
-      {demo && <button className="button secondary" onClick={() => void submit()} disabled={pending}>Войти в демо</button>}
-      <button className="link" onClick={() => setSignup(!signup)} disabled={pending}>{signup ? 'У меня есть аккаунт' : 'Создать аккаунт'}</button>
-    </div>
+    <button className="link switch" onClick={() => setSignup(!signup)} disabled={pending}>{signup ? 'У меня уже есть аккаунт' : 'Создать аккаунт'}</button>
   </>
 }
 
@@ -91,8 +91,11 @@ export function App() {
     setSelections(selected)
   }
 
+  const signedIn = useRef(false)
+  signedIn.current = user !== null
   useEffect(() => {
-    const update = () => { setPage(currentPage()); window.scrollTo(0, 0) }
+    // Virtual time can move on the server (admin panel), so each navigation pulls fresh balances.
+    const update = () => { setPage(currentPage()); window.scrollTo(0, 0); if (signedIn.current) void refresh().catch(() => undefined) }
     window.addEventListener('hashchange', update)
     return () => window.removeEventListener('hashchange', update)
   }, [])
@@ -117,12 +120,18 @@ export function App() {
         setUser(account)
         if (account) await refresh()
       } catch {
-        if (active) setError('Не удалось загрузить Partly. Проверьте запуск сервера и обновите страницу.')
+        if (active) setError('Не удалось загрузить Partly. Проверьте, что сервер запущен, и обновите страницу.')
       } finally { if (active) setLoading(false) }
     }
     void load()
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    if (!message) return
+    const timer = window.setTimeout(() => setMessage(''), 4000)
+    return () => window.clearTimeout(timer)
+  }, [message])
 
   async function run(work: () => Promise<void>) {
     if (isPending.current) return
@@ -176,7 +185,7 @@ export function App() {
       const result = await mutate<{ approved: boolean; decision?: Decision }>('/checkout', { product_ids: basket.map((p) => p.id), method })
       if (!result.approved && result.decision) { setDecision(result.decision); return }
       setModal(null)
-      setMessage('Покупка оформлена')
+      setMessage(method === 'bnpl' ? 'Покупка оформлена частями. Первый платёж уже списан.' : 'Покупка оплачена')
       go(method === 'bnpl' ? 'installments' : 'orders')
       await refresh()
     })
@@ -185,7 +194,15 @@ export function App() {
   function pay(payment: Payment) {
     return run(async () => {
       await mutate('/payments/' + payment.id)
-      setMessage('Платёж проведён')
+      setMessage('Платёж оплачен')
+      await refresh()
+    })
+  }
+
+  function repay(order: Order) {
+    return run(async () => {
+      await mutate('/orders/' + order.id + '/repay')
+      setMessage('Рассрочка погашена')
       await refresh()
     })
   }
@@ -196,7 +213,7 @@ export function App() {
     return run(async () => {
       await mutate('/wallet/top-up', { amount })
       setModal(null)
-      setMessage('Виртуальный баланс пополнен')
+      setMessage('Баланс пополнен')
       await refresh()
     })
   }
@@ -209,203 +226,403 @@ export function App() {
   const unread = overview?.notices.filter((notice) => !notice.read).length ?? 0
   const protectedPage = ['orders', 'installments', 'payments', 'analytics', 'settings', 'notices', 'cart', 'favorite'].includes(page)
   const heading = sections.find(([section]) => section === page)?.[1] ??
-    ({ notices: 'Уведомления', favorite: 'Избранное', cart: 'Корзина' } as Record<string, string>)[page]
+    ({ notices: 'Уведомления', favorite: 'Избранное', cart: 'Корзина', settings: 'Профиль' } as Record<string, string>)[page]
+  const today = overview?.today ?? todayIso()
+  const featured = products.find((p) => p.name === 'Sonic Studio Max') ?? products[0]
+  const productById = (id: number) => products.find((p) => p.id === id)
+  const orderTitle = (order: Order) => order.items.map((item) => item.name).join(', ')
+  const orderPayments = (order: Order) => overview?.payments.filter((p) => p.order_id === order.id) ?? []
+  const overdueCount = overview?.payments.filter((p) => p.status === 'overdue').length ?? 0
+
+  function previewParts(product: Product): Part[] {
+    return splitAmounts(product.price, product.count).map((amount, index) => ({
+      amount, due: addDays(today, index * 7), status: index === 0 ? 'paid' : 'draft', caption: partCaption(index),
+    }))
+  }
+
+  function resetCatalog(nextCategory = '') { setCategory(nextCategory); setSearch(''); go('catalog') }
 
   function productCard(product: Product) {
     const favorite = selections.favorite.includes(product.id)
     const inCart = selections.cart.includes(product.id)
     return <article className="product" key={product.id}>
-      <a className="product-visual" href={'#product/' + product.id}><ProductImage product={product} /></a>
-      <button className={`icon favorite ${favorite ? 'selected' : ''}`} aria-pressed={favorite} aria-label={`В избранное — ${product.name}`} disabled={pending} onClick={() => void toggle('favorite', product)}><Heart size={18} /></button>
+      <a className="product-visual" href={'#product/' + product.id} tabIndex={-1} aria-hidden="true"><ProductImage product={product} /></a>
+      <button className={`icon favorite ${favorite ? 'selected' : ''}`} aria-pressed={favorite} aria-label={`В избранное: ${product.name}`} disabled={pending} onClick={() => void toggle('favorite', product)}><Heart size={18} /></button>
       <div className="product-body">
-        <p className="product-category">{product.category}</p>
-        <a className="product-name" href={'#product/' + product.id}>{product.name}</a>
         <strong className="price">{money(product.price)}</strong>
-        <div className="product-footer"><button className="split" onClick={() => checkout([product])}>{product.count} × {money(product.first)}</button>
-          <button className={`icon cart-button ${inCart ? 'selected' : ''}`} aria-label={`В корзину — ${product.name}`} aria-pressed={inCart} disabled={pending} onClick={() => void toggle('cart', product)}><ShoppingBag size={18} /></button>
-        </div>
+        <button className="split" onClick={() => checkout([product])} aria-label={`Оплатить частями: ${product.count} платежа по ${money(product.first)}`}>
+          <Ribbon size="sm" parts={Array.from({ length: product.count }, (_, index) => ({ amount: product.first, status: index === 0 ? 'paid' : 'draft' }))} />
+          <span>{product.count} × {money(product.first)}</span>
+        </button>
+        <a className="product-name" href={'#product/' + product.id}>{product.name}</a>
+        <p className="product-category">{product.category}</p>
+        <button className={`cart-button ${inCart ? 'selected' : ''}`} aria-pressed={inCart} disabled={pending} onClick={() => void toggle('cart', product)}>
+          <ShoppingBag size={17} />{inCart ? 'В корзине' : 'В корзину'}
+        </button>
       </div>
     </article>
   }
 
-  function paymentList(rows: Payment[], compact = false) {
-    if (!rows.length) return <p className="muted">Платежей пока нет.</p>
-    return <div className="entries">{rows.map((payment) => <div className="entry" key={payment.id}>
-      <span className="entry-icon"><CalendarDays size={18} /></span>
-      <div><strong>{overview?.orders.find((order) => order.id === payment.order_id)?.items.map((item) => item.name).join(', ')}</strong>
-        <small>{day(payment.due)} · Взнос {payment.number}</small></div>
-      <div className="entry-end"><strong>{money(payment.amount)}</strong><small className={payment.status}>{labels[payment.status]}</small></div>
-      {!compact && payment.status !== 'paid' && <button className="button secondary" disabled={pending} onClick={() => void pay(payment)}>Оплатить</button>}
-    </div>)}</div>
+  function paymentRow(payment: Payment, actions = true) {
+    const order = overview?.orders.find((o) => o.id === payment.order_id)
+    const first = order && productById(order.items[0]?.id)
+    const date = new Date(payment.due + 'T12:00:00')
+    return <div className={`pay-row ${payment.status}`} key={payment.id}>
+      <time className="pay-date" dateTime={payment.due}><b>{date.getDate()}</b><small>{date.toLocaleDateString('ru-RU', { month: 'short' }).replace('.', '')}</small></time>
+      {first && <ProductImage product={first} className="thumb" />}
+      <div className="pay-main"><strong>{order ? orderTitle(order) : 'Рассрочка'}</strong><small>Платёж {payment.number} из {order ? orderPayments(order).length : 4}</small></div>
+      <div className="pay-end"><strong>{money(payment.amount)}</strong><span className={`status ${payment.status}`}>{statusLabels[payment.status]}</span></div>
+      {actions && payment.status !== 'paid' && <button className={`button ${payment.status === 'overdue' ? 'danger' : 'ghost'} small`} disabled={pending} onClick={() => void pay(payment)}>Оплатить</button>}
+    </div>
   }
 
-  function analytics() {
+  function installmentCard(order: Order) {
+    const rows = orderPayments(order)
+    const next = rows.find((p) => p.status !== 'paid')
+    const done = order.paid >= order.total
+    const first = productById(order.items[0]?.id)
+    return <article className={`plan ${done ? 'done' : ''}`} key={order.id}>
+      <header className="plan-head">
+        {first && <ProductImage product={first} className="thumb large" />}
+        <div><h3>{orderTitle(order)}</h3><p className="muted">Оформлена {day(order.day)}</p></div>
+        <div className="plan-total"><strong>{money(order.total)}</strong><small>{done ? 'Погашена' : `Осталось ${money(order.total - order.paid)}`}</small></div>
+      </header>
+      <Ribbon size="md" parts={rows.map((p) => ({ amount: p.amount, due: p.due, status: p.status }))} label={`График платежей: ${orderTitle(order)}`} />
+      {!done && <div className="plan-actions">
+        {next && <button className={`button ${next.status === 'overdue' ? 'danger' : 'primary'}`} disabled={pending} onClick={() => void pay(next)}>
+          {next.status === 'overdue' ? 'Оплатить просроченный' : 'Оплатить следующий'}, {money(next.amount)}</button>}
+        <button className="button ghost" disabled={pending} onClick={() => void repay(order)}>Погасить всё, {money(order.total - order.paid)}</button>
+      </div>}
+    </article>
+  }
+
+  function analyticsChart() {
     if (!overview?.months.length) return <p className="muted">График появится после первой операции.</p>
     const max = Math.max(1, ...overview.months.flatMap((month) => [month.income, month.expenses]))
-    return <><div className="chart-legend"><span>Доходы</span><span>Расходы</span></div>
+    return <><div className="chart-legend"><span className="income">Доходы</span><span className="expense">Расходы</span></div>
       <div className="chart">{overview.months.map((month) => <div className="chart-item" key={month.month}>
-        <div className="bar-pair" role="img" aria-label={`${month.month}, доходы ${money(month.income)}, расходы ${money(month.expenses)}`}>
+        <div className="bar-pair" role="img" aria-label={`${month.month}: доходы ${money(month.income)}, расходы ${money(month.expenses)}`}>
           <i title={money(month.income)} style={{ height: `${month.income / max * 100}%` }} />
           <i title={money(month.expenses)} style={{ height: `${month.expenses / max * 100}%` }} />
-        </div><small>{new Date(month.month + '-01T12:00:00').toLocaleDateString('ru-RU', { month: 'short' })}</small>
+        </div><small>{new Date(month.month + '-01T12:00:00').toLocaleDateString('ru-RU', { month: 'short' }).replace('.', '')}</small>
       </div>)}</div></>
   }
 
-  function orders(installmentsOnly: boolean) {
-    const rows = overview?.orders.filter((order) => !installmentsOnly || order.method === 'bnpl') ?? []
-    return rows.length ? rows.map((order) => <article className="panel order" key={order.id}>
-      <div className="panel-title"><div><small className="muted">{day(order.day)} · {order.method === 'bnpl' ? 'Оплата частями' : 'Оплата кошельком'}</small><h2>{order.items.map((item) => item.name).join(', ')}</h2></div><strong>{money(order.total)}</strong></div>
-      {order.method === 'bnpl' && <><progress value={order.paid} max={order.total} aria-label="Прогресс погашения" /><p className="muted">Оплачено {money(order.paid)} · Осталось {money(order.total - order.paid)}</p>
-        {order.paid === order.total ? <p className="muted">Рассрочка погашена</p> : <button className="button secondary" disabled={pending} onClick={() => void run(async () => {
-          await mutate('/orders/' + order.id + '/repay'); setMessage('Рассрочка погашена'); await refresh()
-        })}>Погасить остаток · {money(order.total - order.paid)}</button>}
-        {paymentList(overview?.payments.filter((payment) => payment.order_id === order.id) ?? [])}</>}
-    </article>) : <div className="panel empty"><Package size={28} /><p>{installmentsOnly ? 'Рассрочек пока нет.' : 'Покупок пока нет.'}</p><a className="button secondary" href="#catalog">Открыть каталог</a></div>
+  function emptyState(icon: typeof Package, text: string, action?: { label: string; onClick: () => void }) {
+    const Icon = icon
+    return <div className="empty"><Icon size={30} strokeWidth={1.6} /><p>{text}</p>{action && <button className="button primary" onClick={action.onClick}>{action.label}</button>}</div>
   }
 
   if (page === 'admin' && user?.is_admin) return <Admin back={() => go('home')} />
   return <>
     <header className="top"><div className="wrapper top-inner">
-      <a className="logo" href="#home" aria-label="Partly, главная"><span className="logo-mark"><i /><i /><i /><i /></span>Partly<span className="logo-dot">.</span></a>
+      <a className="logo" href="#home" aria-label="Partly, главная"><Logo />Partly</a>
       <form className="search" role="search" onSubmit={(event) => { event.preventDefault(); setCategory(''); go('catalog') }}>
-        <Search size={20} /><input type="search" aria-label="Поиск товаров" placeholder="Поиск по маркетплейсу" value={search} onChange={(event) => setSearch(event.target.value)} />
-        {search && <button className="icon" type="submit" aria-label="Найти"><ArrowRight size={18} /></button>}
+        <Search size={19} /><input type="search" aria-label="Поиск товаров" placeholder="Наушники, ноутбук, рюкзак" value={search} onChange={(event) => { setSearch(event.target.value); if (page !== 'catalog' && event.target.value) go('catalog') }} />
       </form>
       <div className="top-actions">
         <a className="icon" href="#favorite" aria-label="Избранное"><Heart size={21} /></a>
-        <a className="icon counted" href="#cart" aria-label="Корзина"><ShoppingBag size={21} />{cart.length > 0 && <span>{cart.length}</span>}</a>
-        <a className="icon counted" href="#notices" aria-label="Уведомления"><Bell size={21} />{unread > 0 && <span>{unread}</span>}</a>
-        <button className="icon account" aria-label={user ? 'Настройки профиля' : 'Войти'} onClick={() => user ? go('settings') : setModal('account')}><UserRound size={20} /></button>
+        <a className="icon counted" href="#cart" aria-label={`Корзина, товаров: ${cart.length}`}><ShoppingBag size={21} />{cart.length > 0 && <span>{cart.length}</span>}</a>
+        <a className="icon counted" href="#notices" aria-label={`Уведомления, непрочитанных: ${unread}`}><Bell size={21} />{unread > 0 && <span>{unread}</span>}</a>
+        {user ? <a className="avatar" href="#settings" aria-label="Профиль">{user.name.slice(0, 1).toUpperCase()}</a>
+          : <button className="button dark small" onClick={() => setModal('account')}>Войти</button>}
       </div>
-    </div></header>
-    <nav className="nav" aria-label="Основная навигация"><div className="wrapper nav-inner">
-      {sections.map(([key, title, Icon]) => <a key={key} href={'#' + key} aria-current={page === key ? 'page' : undefined}><Icon size={17} />{title}</a>)}
-    </div></nav>
+    </div>
+      <nav className="nav" aria-label="Основная навигация"><div className="wrapper nav-inner">
+        {sections.map(([key, title, Icon]) => <a key={key} href={'#' + key} aria-current={page === key || (key === 'catalog' && page.startsWith('product/')) ? 'page' : undefined}>
+          <Icon size={18} /><span>{title}</span>{key === 'payments' && overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</a>)}
+      </div></nav>
+    </header>
 
     <main className="wrapper main">
-      {message && <p className="message" role="status">{message}</p>}
-      {error && !modal && <p className="error" role="alert">{error}</p>}
-      {loading && <p className="muted" role="status">Загружаем Partly…</p>}
-      {page === 'home' && <>
+      {message && <p className="toast" role="status"><CircleCheck size={18} />{message}</p>}
+      {error && !modal && <p className="error" role="alert"><CircleAlert size={18} />{error}</p>}
+      {loading && <p className="muted loading" role="status">Загружаем Partly…</p>}
+
+      {page === 'home' && !loading && <>
         <section className="hero">
-          <div className="hero-content"><span className="hero-eyebrow"><Layers size={15} /> Оплата частями</span>
-            <h1>Покупки сегодня.<br />Платежи по плану.</h1>
-            <p>Выбирайте нужное и распределяйте оплату на равные платежи. Баланс и график всегда под рукой.</p>
-            <a className="button hero-button" href="#catalog" onClick={() => { setCategory(''); setSearch('') }}>Открыть каталог <ArrowRight size={19} /></a>
+          <div className="hero-copy">
+            <h1>Покупка сегодня, оплата в&nbsp;четыре шага</h1>
+            <p>Partly считает лимит по вашим доходам и расходам и одним предложением объясняет каждое решение. Деньги виртуальные, последствия видны заранее.</p>
+            <div className="hero-actions">
+              <button className="button primary large" onClick={() => resetCatalog()}>Выбрать товар</button>
+              {!user && <button className="button ghost large" onClick={() => setModal('account')}>Узнать свой лимит</button>}
+              {user && <a className="button ghost large" href="#analytics">Как считается лимит</a>}
+            </div>
           </div>
-          <div className="hero-art" aria-hidden="true"><div className="orbit" /><div className="credit back-card" /><div className="credit front-card"><Layers size={25} /><span>Partly.</span><div className="card-bars"><i /><i /><i /><i /></div></div><span className="hero-plus"><Plus size={27} /></span></div>
+          {featured && <a className="hero-split" href={'#product/' + featured.id} aria-label={`${featured.name}, ${money(featured.price)}`}>
+            <ProductImage product={featured} className="hero-image" />
+            <div className="hero-split-body">
+              <div className="hero-split-title"><span>{featured.name}</span><strong>{money(featured.price)}</strong></div>
+              <Ribbon size="lg" animate parts={previewParts(featured)} label={`${featured.name} частями`} />
+            </div>
+          </a>}
         </section>
+
+        <section className={`wallet ${overview?.profile.overdue ? 'has-overdue' : ''}`} aria-label="Мои финансы">
+          {overview ? <>
+            <div className="wallet-cell">
+              <span><Wallet size={17} />Баланс</span><strong>{money(overview.balance)}</strong>
+              <button className="wallet-link" onClick={() => setModal('topup')}><Plus size={15} />Пополнить</button>
+            </div>
+            <div className="wallet-cell">
+              <span><ShieldCheck size={17} />Лимит частями</span><strong>{money(overview.limit)}</strong>
+              <a className="wallet-link" href="#analytics">Из чего он состоит</a>
+            </div>
+            <div className="wallet-cell">
+              <span><CalendarClock size={17} />Ближайший платёж</span>
+              <strong>{overview.next_payment ? money(overview.next_payment.amount) : 'Нет'}</strong>
+              {overview.next_payment ? <span className={`wallet-note ${overview.next_payment.status}`}>{overview.next_payment.status === 'overdue' ? 'Просрочен с ' : ''}{day(overview.next_payment.due)}</span> : <span className="wallet-note">Платежей по графику нет</span>}
+            </div>
+            <div className="wallet-cell">
+              <span><Layers size={17} />Долг по рассрочкам</span><strong>{money(overview.debt)}</strong>
+              <a className="wallet-link" href="#installments">{overview.active} {plural(overview.active, 'активная', 'активные', 'активных')}</a>
+            </div>
+          </> : <div className="wallet-guest">
+            <div><strong>Лимит зависит от вас</strong><p>Войдите, и Partly покажет баланс, доступный лимит и формулу, по которой он рассчитан.</p></div>
+            <button className="button primary" onClick={() => setModal('account')}>Войти</button>
+          </div>}
+        </section>
+
         <section className="section">
-          <div className="section-heading"><h2>Мои финансы</h2>{overview ? <a href="#analytics" className="link">Подробнее <ChevronRight size={17} /></a> : <button className="link" onClick={() => setModal('account')}>Войти в кабинет <ChevronRight size={17} /></button>}</div>
-          <div className="metrics">
-            <article className="metric"><span><Wallet size={19} /> Виртуальный баланс</span><strong>{overview ? money(overview.balance) : '—'}</strong>
-              <button className="link" onClick={() => requireUser(() => setModal('topup'))}><Plus size={16} /> Пополнить</button></article>
-            <article className="metric"><span><Layers size={19} /> Доступный лимит</span><strong>{overview ? money(overview.limit) : '—'}</strong><a className="link" href="#analytics">Как рассчитан</a></article>
-            <article className="metric"><span><CalendarDays size={19} /> Ближайший платёж</span><strong>{overview?.next_payment ? money(overview.next_payment.amount) : '—'}</strong><small>{overview?.next_payment ? day(overview.next_payment.due) : 'По графику рассрочки'}</small></article>
-            <article className="metric"><span><CreditCard size={19} /> Активные рассрочки</span><strong>{overview?.active ?? '—'}</strong><a className="link" href="#installments">Мои рассрочки</a></article>
-          </div>
+          <div className="section-heading"><h2>Категории</h2></div>
+          <div className="categories">{categories.map((name) => {
+            const Icon = categoryIcons[name] ?? Grid2X2
+            return <button key={name} onClick={() => resetCatalog(name)}><Icon size={22} strokeWidth={1.7} /><span>{name}</span></button>
+          })}</div>
         </section>
-        <section className="section"><div className="section-heading"><h2>Популярное в каталоге</h2><a className="link" href="#catalog" onClick={() => { setCategory(''); setSearch('') }}>Весь каталог <ChevronRight size={17} /></a></div>
-          <div className="chips">{categories.map((name) => <button key={name} onClick={() => { setCategory(name); setSearch(''); go('catalog') }}>{name}</button>)}</div>
-          <div className="products">{products.slice(0, 8).map(productCard)}</div>
+
+        <section className="section">
+          <div className="section-heading"><h2>Популярное</h2><button className="link" onClick={() => resetCatalog()}>Весь каталог <ChevronRight size={16} /></button></div>
+          <div className="products">{products.slice(0, 10).map(productCard)}</div>
         </section>
-        {overview && <div className="split-panels section">
-          <section className="panel"><div className="section-heading"><h2>Доходы и расходы</h2></div>{analytics()}</section>
-          <section className="panel"><div className="section-heading"><h2>Предстоящие платежи</h2><a className="link" href="#payments">Все</a></div>{paymentList(overview.payments.filter((p) => p.status !== 'paid').slice(0, 3), true)}</section>
-          <section className="panel"><div className="section-heading"><h2>Последние покупки</h2><a className="link" href="#orders">Все</a></div>
-            {overview.orders.length ? overview.orders.slice(0, 3).map((order) => <div className="entry" key={order.id}><span>{order.items.map((item) => item.name).join(', ')}</span><strong className="entry-end">{money(order.total)}</strong></div>) : <p className="muted">Покупок пока нет.</p>}</section>
-          <section className="panel"><div className="section-heading"><h2>Уведомления</h2><a className="link" href="#notices">Все</a></div>
-            {overview.notices.length ? overview.notices.slice(0, 2).map((notice) => <p key={notice.id}>{notice.text}</p>) : <p className="muted">Новых уведомлений пока нет.</p>}</section>
+
+        {overview && <div className="duo section">
+          <section className="card">
+            <div className="section-heading"><h2>Ближайшие платежи</h2><a className="link" href="#payments">Все платежи <ChevronRight size={16} /></a></div>
+            {overview.payments.filter((p) => p.status !== 'paid').slice(0, 4).map((p) => paymentRow(p, false))}
+            {!overview.payments.some((p) => p.status !== 'paid') && <p className="muted">Открытых платежей нет. Оформите покупку частями, и график появится здесь.</p>}
+          </section>
+          <section className="card">
+            <div className="section-heading"><h2>Из чего состоит лимит</h2></div>
+            <LimitChain overview={overview} />
+          </section>
         </div>}
       </>}
 
-      {page === 'catalog' && <>
-        <div className="section-heading"><h1>Маркетплейс</h1><label className="sort"><SlidersHorizontal size={17} /><select aria-label="Сортировка" value={sort} onChange={(event) => setSort(event.target.value)}><option value="popular">Популярное</option><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option></select></label></div>
-        <div className="chips"><button className={!category ? 'active' : ''} onClick={() => setCategory('')}>Все товары</button>{categories.map((name) => <button key={name} className={category === name ? 'active' : ''} onClick={() => setCategory(name)}>{name}</button>)}</div>
-        {!loading && !visible.length && <div className="panel empty">Товары не найдены.</div>}
-        <div className="products">{visible.map(productCard)}</div>
-      </>}
+      {page === 'catalog' && <div className="catalog">
+        <aside className="rail" aria-label="Фильтры">
+          <h1>Маркетплейс</h1>
+          <div className="rail-list" role="group" aria-label="Категории">
+            <button className={!category ? 'active' : ''} onClick={() => setCategory('')}><Grid2X2 size={18} />Все товары<small>{products.length}</small></button>
+            {categories.map((name) => {
+              const Icon = categoryIcons[name] ?? Grid2X2
+              return <button key={name} className={category === name ? 'active' : ''} onClick={() => setCategory(name)}><Icon size={18} />{name}<small>{products.filter((p) => p.category === name).length}</small></button>
+            })}
+          </div>
+        </aside>
+        <div>
+          <div className="catalog-bar">
+            <p className="muted">{search ? `По запросу «${search}»: ` : ''}{visible.length} {plural(visible.length, 'товар', 'товара', 'товаров')}</p>
+            <label className="sort">Сортировка<select value={sort} onChange={(event) => setSort(event.target.value)}><option value="popular">Популярные</option><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option></select></label>
+          </div>
+          {!loading && !visible.length && emptyState(Search, 'Ничего не нашлось. Попробуйте другое слово или выберите все товары.', { label: 'Показать все товары', onClick: () => { setSearch(''); setCategory('') } })}
+          <div className="products">{visible.map(productCard)}</div>
+        </div>
+      </div>}
 
       {selectedProduct && <>
-        <a className="link back" href="#catalog"><ArrowLeft size={17} /> К каталогу</a>
-        <article className="panel detail"><ProductImage product={selectedProduct} /><div>
-          <p className="product-category">{selectedProduct.category}</p><h1>{selectedProduct.name}</h1><p>{selectedProduct.detail}</p>
-          <strong className="price">{money(selectedProduct.price)}</strong>
-          <p className="muted">{selectedProduct.count} платежа · первый платёж {money(selectedProduct.first)}</p>
-          <div className="actions"><button className="button primary" onClick={() => checkout([selectedProduct])}>Купить</button>
-            <button className="button secondary" disabled={pending} onClick={() => void toggle('cart', selectedProduct)}>{cart.some((p) => p.id === selectedProduct.id) ? 'Убрать из корзины' : 'В корзину'}</button></div>
-        </div></article>
+        <a className="link back" href="#catalog"><ArrowLeft size={17} />К каталогу</a>
+        <article className="detail">
+          <ProductImage product={selectedProduct} className="detail-image" />
+          <div className="detail-body">
+            <p className="product-category">{selectedProduct.category}</p>
+            <h1>{selectedProduct.name}</h1>
+            <p className="detail-spec">{selectedProduct.detail}</p>
+            <strong className="detail-price">{money(selectedProduct.price)}</strong>
+            <div className="detail-split">
+              <p><b>{selectedProduct.count} платежа по {money(selectedProduct.first)}</b> без переплаты. Первый платёж при покупке, остальные раз в неделю.</p>
+              <Ribbon size="md" parts={previewParts(selectedProduct)} />
+            </div>
+            <div className="detail-actions">
+              <button className="button primary large" onClick={() => checkout([selectedProduct])}>Купить</button>
+              <button className="button ghost large" disabled={pending} onClick={() => void toggle('cart', selectedProduct)}>{cart.some((p) => p.id === selectedProduct.id) ? 'Убрать из корзины' : 'В корзину'}</button>
+              <button className={`icon favorite-inline ${selections.favorite.includes(selectedProduct.id) ? 'selected' : ''}`} aria-pressed={selections.favorite.includes(selectedProduct.id)} aria-label="В избранное" disabled={pending} onClick={() => void toggle('favorite', selectedProduct)}><Heart size={20} /></button>
+            </div>
+            <p className="muted fine">Перед оформлением Partly проверит лимит и объяснит решение.</p>
+          </div>
+        </article>
       </>}
 
-      {protectedPage && <><div className="section-heading"><h1>{heading}</h1></div>
-        {!user && !loading && <div className="panel empty"><UserRound size={26} /><p>Войдите, чтобы открыть этот раздел.</p><button className="button primary" onClick={() => setModal('account')}>Войти</button></div>}
-        {user && page === 'favorite' && <>{!selections.favorite.length && <div className="panel empty">Сохраните товары, которые вам понравились.</div>}<div className="products">{products.filter((p) => selections.favorite.includes(p.id)).map(productCard)}</div></>}
-        {user && page === 'cart' && <>{cart.length ? <><div className="products">{cart.map(productCard)}</div><div className="panel cart-total"><strong>Всего {money(cart.reduce((sum, p) => sum + p.price, 0))}</strong><button className="button primary" onClick={() => checkout(cart)}>Оформить заказ</button></div></> : <div className="panel empty"><ShoppingBag size={28} /><p>Корзина пуста.</p><a className="button secondary" href="#catalog">Открыть каталог</a></div>}</>}
-        {overview && page === 'orders' && orders(false)}
-        {overview && page === 'installments' && orders(true)}
-        {overview && page === 'payments' && <section className="panel"><div className="section-heading"><h2>График платежей</h2><strong>Остаток {money(overview.debt)}</strong></div>{paymentList(overview.payments)}</section>}
-        {overview && page === 'analytics' && <>
-          <div className="split-panels"><section className="panel"><h2>Доходы и расходы</h2>{analytics()}</section>
-            <section className="panel"><h2>Расчёт лимита</h2><dl className="facts"><dt>Доход в месяц</dt><dd>{money(overview.profile.income)}</dd><dt>Регулярные расходы</dt><dd>{money(overview.profile.expenses)}</dd><dt>Долг по рассрочкам</dt><dd>{money(overview.debt)}</dd><dt>Доступный лимит</dt><dd>{money(overview.limit)}</dd></dl>
-              <p className="muted">{overview.profile.overdue ? 'Погасите текущую просрочку, чтобы восстановить доступ к оплате частями.' : overview.profile.paid_late ? 'Лимит снижен из-за погашенной просрочки.' : 'Лимит зависит от свободного дохода и уменьшается на остаток долга.'}</p></section>
-            <section className="panel"><h2>Категории расходов</h2><dl className="facts">{Object.entries(overview.categories).map(([name, value]) => <Fact key={name} name={name} value={money(value)} />)}</dl>
-              {!Object.keys(overview.categories).length && <p className="muted">Расходов пока нет.</p>}</section>
-            <section className="panel"><h2>История операций</h2>{overview.transactions.map((transaction) => <div className="entry" key={transaction.id}><span className="entry-icon"><ArrowDownLeft size={18} /></span><div><strong>{ledgerLabels[transaction.kind]}</strong><small>{day(transaction.day)}</small></div><strong className="entry-end">{transaction.amount > 0 ? '+' : ''}{money(transaction.amount)}</strong></div>)}
-              {!overview.transactions.length && <p className="muted">Операций пока нет.</p>}</section></div>
-        </>}
-        {overview && page === 'notices' && <section className="panel">
-          {overview.notices.length ? overview.notices.map((notice) => <div className="entry" key={notice.id}>
-            <span className="entry-icon"><Bell size={18} /></span><div><strong>{notice.text}</strong><small>{day(notice.day)} · {mode(notice.mode)}</small></div>
-            {!notice.read && <button className="button secondary entry-end" disabled={pending} onClick={() => void run(async () => { await api('/notices/' + notice.id + '/read', 'POST'); await refresh() })}>Отметить прочитанным</button>}
-          </div>) : <p className="muted">Уведомлений пока нет.</p>}
-        </section>}
-        {user && page === 'settings' && <section className="panel"><h2>{user.name}</h2><p>{user.is_demo ? 'Демонстрационный профиль' : user.email}</p>
-          {(telegramEnabled || user.telegram_linked) && <div className="actions">
-            {user.telegram_linked ? <button className="button secondary" disabled={pending} onClick={() => void run(async () => {
-              await api('/telegram/link', 'DELETE'); setTelegramLink(''); setUser(await api<User>('/me'))
-            })}>Отключить Telegram</button> : <button className="button secondary" disabled={pending} onClick={() => void run(async () => {
-              setTelegramLink((await api<{ url: string }>('/telegram/link', 'POST')).url)
-            })}>Подключить Telegram</button>}
-            {telegramLink && !user.telegram_linked && <>
-              <a className="button primary" href={telegramLink} target="_blank" rel="noreferrer">Открыть бота</a>
-              <button className="link" disabled={pending} onClick={() => void run(async () => { setUser(await api<User>('/me')) })}>Проверить подключение</button>
-            </>}
-          </div>}
-          <div className="actions">{user.is_admin && <a className="button secondary" href="#admin">Панель управления</a>}
-            <button className="button secondary" disabled={pending} onClick={() => void run(async () => {
+      {protectedPage && <>
+        <div className="page-heading"><h1>{heading}</h1>
+          {overview && page === 'payments' && <p className="muted">Осталось оплатить {money(overview.debt)}</p>}
+          {overview && page === 'installments' && <p className="muted">Лимит для новых покупок {money(overview.limit)}</p>}
+        </div>
+        {!user && !loading && emptyState(UserRound, 'Войдите, чтобы открыть этот раздел.', { label: 'Войти', onClick: () => setModal('account') })}
+        {user && page === 'favorite' && <>{!selections.favorite.length && emptyState(Heart, 'Здесь появятся товары, отмеченные сердцем.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}<div className="products">{products.filter((p) => selections.favorite.includes(p.id)).map(productCard)}</div></>}
+        {user && page === 'cart' && <>{cart.length ? <div className="cart">
+          <div className="card cart-list">{cart.map((p) => <div className="cart-row" key={p.id}>
+            <ProductImage product={p} className="thumb large" />
+            <div><a href={'#product/' + p.id}><strong>{p.name}</strong></a><small className="muted">{p.category}</small></div>
+            <strong>{money(p.price)}</strong>
+            <button className="link" disabled={pending} onClick={() => void toggle('cart', p)}>Убрать</button>
+          </div>)}</div>
+          <aside className="card cart-summary">
+            <span className="muted">{cart.length} {plural(cart.length, 'товар', 'товара', 'товаров')}</span>
+            <strong className="cart-sum">{money(cart.reduce((sum, p) => sum + p.price, 0))}</strong>
+            <Ribbon size="sm" parts={splitAmounts(cart.reduce((sum, p) => sum + p.price, 0), 4).map((amount, i) => ({ amount, status: i === 0 ? 'paid' : 'draft' }))} />
+            <p className="muted">Или 4 платежа по {money(Math.ceil(cart.reduce((sum, p) => sum + p.price, 0) / 4))}</p>
+            <button className="button primary block large" onClick={() => checkout(cart)}>Оформить заказ</button>
+          </aside>
+        </div> : emptyState(ShoppingBag, 'В корзине пока пусто.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}</>}
+
+        {overview && page === 'installments' && (() => {
+          const plans = overview.orders.filter((o) => o.method === 'bnpl')
+          const open = plans.filter((o) => o.paid < o.total), closed = plans.filter((o) => o.paid >= o.total)
+          return plans.length ? <>
+            <div className="plans">{open.map(installmentCard)}</div>
+            {closed.length > 0 && <><h2 className="subheading">Погашенные</h2><div className="plans">{closed.map(installmentCard)}</div></>}
+          </> : emptyState(Layers, 'Рассрочек пока нет. Выберите товар и оплатите его частями.', { label: 'Выбрать товар', onClick: () => resetCatalog() })
+        })()}
+
+        {overview && page === 'orders' && (overview.orders.length ? <div className="card">{overview.orders.map((order) => {
+          const first = productById(order.items[0]?.id)
+          return <div className="order-row" key={order.id}>
+            {first && <ProductImage product={first} className="thumb large" />}
+            <div><strong>{orderTitle(order)}</strong><small className="muted">{day(order.day)}</small></div>
+            <span className={`tag ${order.method}`}>{order.method === 'bnpl' ? 'Частями' : 'Сразу'}</span>
+            <strong className="order-sum">{money(order.total)}</strong>
+          </div>
+        })}</div> : emptyState(Package, 'Покупок пока нет.', { label: 'Открыть каталог', onClick: () => resetCatalog() }))}
+
+        {overview && page === 'payments' && (overview.payments.length ? <div className="timeline">
+          {(['overdue', 'upcoming', 'paid'] as const).map((status) => {
+            const rows = overview.payments.filter((p) => p.status === status)
+            if (!rows.length) return null
+            return <section key={status} className={`card group-${status}`}>
+              <h2>{status === 'overdue' ? 'Просрочено' : status === 'upcoming' ? 'По графику' : 'Оплачено'}</h2>
+              {status === 'overdue' && <p className="overdue-note">Пока платёж просрочен, оплата частями недоступна. Пополните баланс и оплатите его, чтобы вернуть лимит.</p>}
+              {rows.map((p) => paymentRow(p))}
+            </section>
+          })}
+        </div> : emptyState(CalendarClock, 'Платежей пока нет.', { label: 'Выбрать товар', onClick: () => resetCatalog() }))}
+
+        {overview && page === 'analytics' && <div className="analytics">
+          <section className="card span-2"><div className="section-heading"><h2>Из чего состоит лимит</h2></div><LimitChain overview={overview} /></section>
+          <section className="card"><h2>Доходы и расходы</h2>{analyticsChart()}</section>
+          <section className="card"><h2>Куда уходят деньги</h2>
+            {Object.keys(overview.categories).length ? (() => {
+              const entries = Object.entries(overview.categories).sort((a, b) => b[1] - a[1])
+              const max = Math.max(1, ...entries.map(([, v]) => v))
+              return <ul className="bars">{entries.map(([name, value]) => <li key={name}><span>{name}</span><b>{money(value)}</b><i style={{ width: `${value / max * 100}%` }} /></li>)}</ul>
+            })() : <p className="muted">Расходов пока нет.</p>}
+          </section>
+          <section className="card span-2"><h2>История операций</h2>
+            {overview.transactions.length ? <div className="ledger">{overview.transactions.map((t) => <div className="ledger-row" key={t.id}>
+              <span>{ledgerLabels[t.kind] ?? t.kind}</span><small className="muted">{day(t.day)}</small>
+              <strong className={t.amount > 0 ? 'plus' : ''}>{t.amount > 0 ? '+' : ''}{money(t.amount)}</strong>
+            </div>)}</div> : <p className="muted">Операций пока нет.</p>}
+          </section>
+        </div>}
+
+        {overview && page === 'notices' && (overview.notices.length ? <div className="card">
+          {overview.notices.map((notice) => <div className={`notice ${notice.read ? '' : 'unread'}`} key={notice.id}>
+            <span className="notice-icon"><Bot size={19} /></span>
+            <div><p>{notice.text}</p><small className="muted">{day(notice.day)}<span className={`source ${notice.mode}`}>{mode(notice.mode)}</span></small></div>
+            {!notice.read && <button className="link" disabled={pending} onClick={() => void run(async () => { await api('/notices/' + notice.id + '/read', 'POST'); await refresh() })}>Прочитано</button>}
+          </div>)}
+        </div> : emptyState(Bell, 'Напоминания о платежах появятся здесь.')) }
+
+        {user && page === 'settings' && <div className="settings">
+          <section className="card profile">
+            <span className="avatar big">{user.name.slice(0, 1).toUpperCase()}</span>
+            <div><h2>{user.name}</h2><p className="muted">{user.is_demo ? 'Демонстрационный профиль' : user.email}</p></div>
+          </section>
+          {(telegramEnabled || user.telegram_linked) && <section className="card">
+            <h2><Send size={19} /> Напоминания в Telegram</h2>
+            <p className="muted">{user.telegram_linked ? 'Бот подключён. Напоминания о платежах приходят в Telegram и остаются в Partly.' : 'Подключите бота, чтобы получать напоминания о платежах в Telegram.'}</p>
+            <div className="row-actions">
+              {user.telegram_linked ? <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
+                await api('/telegram/link', 'DELETE'); setTelegramLink(''); setUser(await api<User>('/me'))
+              })}>Отключить Telegram</button> : <button className="button primary" disabled={pending} onClick={() => void run(async () => {
+                setTelegramLink((await api<{ url: string }>('/telegram/link', 'POST')).url)
+              })}>Подключить Telegram</button>}
+              {telegramLink && !user.telegram_linked && <>
+                <a className="button dark" href={telegramLink} target="_blank" rel="noreferrer">Открыть бота</a>
+                <button className="link" disabled={pending} onClick={() => void run(async () => { setUser(await api<User>('/me')) })}>Проверить подключение</button>
+              </>}
+            </div>
+          </section>}
+          <section className="card row-actions">
+            {user.is_admin && <a className="button dark" href="#admin">Панель управления</a>}
+            <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
               await api('/auth/logout', 'POST'); setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
-            })}>Выйти</button></div></section>}
-      </>}
-
-      {page === 'admin' && !loading && <div className="panel empty"><h1>Панель управления</h1><p>Требуется аккаунт администратора.</p>{!user && <button className="button primary" onClick={() => setModal('account')}>Войти</button>}</div>}
-      {!loading && ((page.startsWith('product/') && !selectedProduct) || (!heading && !selectedProduct && !['home', 'admin'].includes(page))) &&
-        <div className="panel empty"><h1>Страница не найдена</h1><a className="button secondary" href="#catalog">Открыть каталог</a></div>}
-    </main>
-
-    <footer className="wrapper footer"><strong>Partly.</strong><span>Учебная среда · Все средства виртуальные</span><a className="link" href="#analytics"><CircleHelp size={17} /> О лимите</a></footer>
-
-    {modal && <Modal title={modal === 'account' ? 'Вход в Partly' : modal === 'topup' ? 'Пополнить баланс' : 'Оформление покупки'} close={() => { setModal(null); setError('') }}>
-      {modal === 'account' && <AccountForm demo={demo} onUser={async (account) => { setUser(account); setModal(null); await refresh() }} />}
-      {modal === 'topup' && <form className="form" onSubmit={topup}>
-        <label>Сумма в рублях<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required /></label>
-        <button className="button primary" disabled={pending}>Пополнить</button>
-      </form>}
-      {modal === 'checkout' && <>
-        <dl className="facts">{basket.map((product) => <Fact key={product.id} name={product.name} value={money(product.price)} />)}<Fact name="Итого" value={money(basket.reduce((sum, p) => sum + p.price, 0))} /></dl>
-        <div className="actions"><button className="button secondary" disabled={pending} onClick={() => void purchase('wallet')}>Оплатить сразу</button>
-          <button className="button primary" disabled={pending} onClick={() => void quote()}>{pending ? 'Подождите…' : 'Рассчитать оплату частями'}</button></div>
-        {decision && <div className="quote" aria-live="polite">
-          <strong>{decision.approved ? 'Покупка одобрена' : 'Покупка отклонена'}</strong>
-          <p>{decision.text}</p><small>{mode(decision.mode)} · Лимит {money(decision.limit)}</small>
-          {decision.approved && <><ol className="quote-amounts">{decision.amounts.map((amount, index) => <li key={index}><small>{index === 0 ? 'Сейчас' : `Взнос ${index + 1}`}</small><strong>{money(amount)}</strong></li>)}</ol>
-            <button className="button primary" disabled={pending} onClick={() => void purchase('bnpl')}>Подтвердить оплату частями</button></>}
+            })}><LogOut size={17} />Выйти</button>
+          </section>
         </div>}
       </>}
-      {error && <p className="error" role="alert">{error}</p>}
+
+      {page === 'admin' && !loading && emptyState(ShieldCheck, 'Панель управления доступна только администратору.', user ? undefined : { label: 'Войти', onClick: () => setModal('account') })}
+      {!loading && ((page.startsWith('product/') && !selectedProduct) || (!heading && !selectedProduct && !['home', 'admin'].includes(page))) &&
+        emptyState(Search, 'Такой страницы нет.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}
+    </main>
+
+    <footer className="footer"><div className="wrapper footer-inner">
+      <span className="logo small"><Logo />Partly</span>
+      <p>Учебный сервис команды «6 Колец» по кейсу Сбера. Все деньги и покупки виртуальные.</p>
+      <a className="link" href="#analytics">Как считается лимит</a>
+    </div></footer>
+
+    {modal && <Modal wide={modal === 'checkout'} title={modal === 'account' ? 'Вход в Partly' : modal === 'topup' ? 'Пополнить баланс' : 'Оформление покупки'} close={() => { setModal(null); setError('') }}>
+      {modal === 'account' && <AccountForm demo={demo} onUser={async (account) => { setUser(account); setModal(null); await refresh() }} />}
+      {modal === 'topup' && <form className="form" onSubmit={topup}>
+        <p className="muted">Виртуальные рубли зачисляются сразу. Ими можно оплатить покупку или платёж по рассрочке.</p>
+        <label>Сумма, ₽<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required autoFocus /></label>
+        <div className="quick">{[1000, 5000, 10000].map((value) => <button type="button" key={value} onClick={(event) => {
+          const input = event.currentTarget.form?.elements.namedItem('amount') as HTMLInputElement | null
+          if (input) input.value = String(value)
+        }}>{money(value * 100)}</button>)}</div>
+        <button className="button primary block large" disabled={pending}>Пополнить</button>
+      </form>}
+      {modal === 'checkout' && (() => {
+        const total = basket.reduce((sum, p) => sum + p.price, 0)
+        const count = basket[0]?.count ?? 4
+        return <div className="checkout">
+          <div className="checkout-items">{basket.map((p) => <div className="cart-row" key={p.id}>
+            <ProductImage product={p} className="thumb" /><div><strong>{p.name}</strong><small className="muted">{p.category}</small></div><strong>{money(p.price)}</strong>
+          </div>)}
+            <div className="checkout-total"><span>Итого</span><strong>{money(total)}</strong></div>
+          </div>
+          {!decision && <div className="choice">
+            <button className="option" disabled={pending} onClick={() => void quote()}>
+              <Layers size={22} /><span><b>Частями, {count} {plural(count, 'платёж', 'платежа', 'платежей')} по {money(Math.ceil(total / count))}</b><small>Partly проверит лимит и объяснит решение</small></span>
+            </button>
+            <button className="option" disabled={pending} onClick={() => void purchase('wallet')}>
+              <Wallet size={22} /><span><b>Сразу, {money(total)}</b><small>Спишем всю сумму с баланса{overview ? `, на нём ${money(overview.balance)}` : ''}</small></span>
+            </button>
+            {pending && <p className="muted thinking" role="status">Андеррайтер оценивает заявку…</p>}
+          </div>}
+          {decision && <div className={`verdict ${decision.approved ? 'approved' : 'declined'}`} aria-live="polite">
+            <div className="verdict-head">{decision.approved ? <CircleCheck size={24} /> : <CircleAlert size={24} />}<strong>{decision.approved ? 'Одобрено' : 'Не одобрено'}</strong>
+              <span className={`source ${decision.mode}`}>{decision.mode === 'gigachat' ? 'Объяснение GigaChat' : 'Шаблонный режим'}</span></div>
+            <p className="verdict-text">{decision.text}</p>
+            <div className="meter" role="img" aria-label={`Сумма после первого платежа ${money(decision.total - (decision.amounts[0] ?? 0))} при лимите ${money(decision.limit)}`}>
+              <div className="meter-track"><i className={decision.total - (decision.amounts[0] ?? 0) > decision.limit ? 'over' : ''} style={{ width: `${Math.min(100, decision.limit ? (decision.total - (decision.amounts[0] ?? 0)) / decision.limit * 100 : 100)}%` }} /></div>
+              <div className="meter-legend"><span>В рассрочку {money(decision.total - (decision.amounts[0] ?? 0))}</span><span>Лимит {money(decision.limit)}</span></div>
+            </div>
+            {decision.approved && <>
+              <Ribbon size="md" parts={decision.amounts.map((amount, index) => ({ amount, due: addDays(today, index * 7), status: index === 0 ? 'paid' : 'draft', caption: partCaption(index) }))} />
+              <button className="button primary block large" disabled={pending} onClick={() => void purchase('bnpl')}>Оформить частями, сегодня {money(decision.amounts[0] ?? 0)}</button>
+            </>}
+            {!decision.approved && <div className="row-actions">
+              <button className="button primary" onClick={() => setModal('topup')}>Пополнить баланс</button>
+              <button className="button ghost" disabled={pending} onClick={() => void purchase('wallet')}>Оплатить сразу</button>
+            </div>}
+          </div>}
+        </div>
+      })()}
+      {error && <p className="error" role="alert"><CircleAlert size={18} />{error}</p>}
     </Modal>}
   </>
-}
-
-function Fact({ name, value }: { name: string; value: string }) {
-  return <><dt>{name}</dt><dd>{value}</dd></>
 }
