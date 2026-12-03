@@ -25,7 +25,8 @@ export function Ribbon({ parts, size = 'md', animate = false, label }: { parts: 
       aria-label={`Платёж ${index + 1}: ${money(part.amount)}${part.due ? ', ' + shortDay(part.due) : ''}${part.status in statusLabels ? ', ' + statusLabels[part.status as Payment['status']].toLowerCase() : ''}`}>
       <i className="part-bar" />
       {size !== 'sm' && <span className="part-text">
-        <b>{money(part.amount)}</b>
+        {/* A normal space before ₽ lets narrow screens move the sign to the next line. */}
+        <b>{money(part.amount).replace(/\s₽$/, ' ₽')}</b>
         <small>{part.caption ?? (part.due ? shortDay(part.due) : `Часть ${index + 1}`)}</small>
       </span>}
     </li>)}

@@ -505,6 +505,7 @@ small { font-size: 13px; }
   .hero-split .ribbon { gap: 4px; }
   .ribbon-lg .part-text b, .ribbon-md .part-text b { font-size: 12px; }
   .part-text small { font-size: 11px; }
+  .ribbon-md .part-text b, .ribbon-lg .part-text b { white-space: normal; }
   .wallet { grid-template-columns: 1fr 1fr; border-radius: var(--r-lg); }
   .wallet-cell { padding: 16px; }
   .wallet-cell strong { font-size: 19px; }
