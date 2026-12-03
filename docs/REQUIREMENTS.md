@@ -23,10 +23,10 @@
 | Демонстрационный каталог | US-1 | `catalog.py`, `main.py: products`, `App.tsx` | `test_api.py::test_successful_autopay_and_wallet_order_persist` | Реализовано |
 | Регистрация и виртуальные балансы | US-2 | `main.py: register, demo, topup`, `finance.py: create_wallet, post` | `test_api.py::test_successful_autopay_and_wallet_order_persist` | Реализовано |
 | Определение лимита | US-3 | `risk.py: available_limit` | `test_risk.py`, 50 заявок в `reference_cases.csv` | Реализовано, формула на согласовании |
-| Объяснение одобрения или отказа | US-3, US-4 | `agents.py: decision_sentence, limit_sentence, rephrase, check_sentence` | `test_agents.py` (шаблоны, отклонение неверных ответов модели, сбой сети) | Реализовано; живой GigaChat ждёт ключа |
+| Объяснение одобрения или отказа | US-3, US-4 | `agents.py: decision_sentence, limit_sentence, rephrase, check_sentence` | `test_agents.py` (шаблоны, отклонение неверных ответов модели, сбой сети) | Реализовано; GigaChat 2.0 подключён на сервере |
 | График платежей | US-5 | `risk.py: assess`, `finance.py: checkout` | `test_risk.py`, `test_api.py::test_demo_checkout_creates_schedule_and_debits_only_once` | Реализовано |
 | Эмуляция платежей и просрочки | US-7, US-8 | `simulation.py: advance, weekly_cashflow`, `finance.py: pay` | `test_api.py::test_simulation_recovers_from_overdue_and_preserves_audit`, `test_week_brings_income_after_payments_and_reminders_are_personal` | Реализовано |
-| Персонализированные напоминания | US-6 | `agents.py: reminder_sentence`, `simulation.py`, `telegram.py` | `test_agents.py::test_reminders_name_the_amount_date_and_product`, `test_api.py` (cash flow), `test_telegram_link_is_single_use_and_can_be_disconnected` | Реализовано; живой Telegram ждёт токена |
+| Персонализированные напоминания | US-6 | `agents.py: reminder_sentence`, `simulation.py`, `telegram.py` | `test_agents.py::test_reminders_name_the_amount_date_and_product`, `test_api.py` (cash flow), `test_telegram_link_is_single_use_and_can_be_disconnected` | Реализовано; бот запущен на сервере |
 | Анализ качества решений | US-9 | `evaluation.py`, `main.py: rate, ratings_summary, agent_summary`, `Admin.tsx` | `test_risk.py::test_synthetic_reference_cases`, `test_api.py::test_users_rate_explanations_and_admin_sees_the_summary` | Реализовано; оценки людей собираются при тестировании |
 
 ## Критерии успешности MVP
