@@ -54,6 +54,8 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
 
 def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    # Exact balances below assume no weekly income; cash flow has its own test.
+    monkeypatch.setenv("PARTLY_WEEKLY_CASHFLOW", "false")
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
     app = create_app(f"sqlite:///{tmp_path.as_posix()}/simulation.sqlite3")
     with TestClient(app) as user, TestClient(app) as admin:
@@ -134,6 +136,7 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         )
         assert admin.get("/api/admin").json()["evaluation"] == {
             "correct": 50,
+            "explained": 50,
             "total": 50,
         }
         assert action(admin, event, {"kind": "reset"}).json()["balance"] == 2_500_000
@@ -142,6 +145,7 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
 
 def test_successful_autopay_and_wallet_order_persist(tmp_path, monkeypatch):
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    monkeypatch.setenv("PARTLY_WEEKLY_CASHFLOW", "false")
     db_url = f"sqlite:///{tmp_path.as_posix()}/accounts.sqlite3"
     credentials = {"email": "example@example.test", "password": "private-demo-pass"}
     with (
@@ -204,3 +208,74 @@ def test_telegram_link_is_single_use_and_can_be_disconnected(tmp_path, monkeypat
         assert client.delete("/api/telegram/link").status_code == 200
         assert not client.get("/api/me").json()["telegram_linked"]
     engine.dispose()
+
+
+def test_week_brings_income_after_payments_and_reminders_are_personal(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    monkeypatch.delenv("PARTLY_WEEKLY_CASHFLOW", raising=False)
+    app = create_app(f"sqlite:///{tmp_path.as_posix()}/cashflow.sqlite3")
+    with TestClient(app) as user, TestClient(app) as admin:
+        admin.post(
+            "/api/auth/login",
+            json={"email": "admin@partly.test", "password": "test-only-admin"},
+        )
+        account = user.post("/api/auth/demo").json()
+        assert action(user, "/api/checkout", {"product_ids": [1], "method": "bnpl"}).json()[
+            "approved"
+        ]
+        event = f"/api/admin/users/{account['id']}/event"
+        assert action(admin, event, {"kind": "drain"}).json()["balance"] == 0
+        assert action(admin, "/api/admin/advance", {}).status_code == 200
+        current = user.get("/api/overview").json()
+        # The payment due this week failed on an empty wallet before income arrived.
+        assert [p["status"] for p in current["payments"]] == [
+            "paid",
+            "overdue",
+            "upcoming",
+            "upcoming",
+        ]
+        salary = 6_000_000 * 7 // 30
+        living = 3_500_000 * 7 // 30
+        kinds = {t["kind"]: t["amount"] for t in current["transactions"]}
+        assert kinds["salary"] == salary and kinds["living"] == -living
+        assert current["balance"] == salary - living
+        assert current["limit"] == 0
+        product = user.get("/api/products").json()["products"][0]["name"]
+        late = next(n for n in current["notices"] if n["kind"] == "overdue")
+        assert product in late["text"] and "2 122,50 ₽" in late["text"]
+        # The week's income covers the overdue payment without a top-up.
+        overdue = next(p for p in current["payments"] if p["status"] == "overdue")
+        assert action(user, f"/api/payments/{overdue['id']}", {}).json()["status"] == "paid"
+
+
+def test_users_rate_explanations_and_admin_sees_the_summary(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    app = create_app(f"sqlite:///{tmp_path.as_posix()}/ratings.sqlite3")
+    with TestClient(app) as user, TestClient(app) as other, TestClient(app) as admin:
+        admin.post(
+            "/api/auth/login",
+            json={"email": "admin@partly.test", "password": "test-only-admin"},
+        )
+        account = user.post("/api/auth/demo").json()
+        other.post("/api/auth/demo")
+        quote = user.post("/api/quote", json={"product_ids": [1]}).json()
+        assert quote["limit_text"].startswith("Лимит 50 000 ₽")
+        route = f"/api/quotes/{quote['id']}/rating"
+        assert other.post(route, json={"score": 5}).status_code == 404
+        assert user.post(route, json={"score": 6}).status_code == 422
+        assert user.post(route, json={"score": 3}).json() == {"score": 3}
+        assert user.post(route, json={"score": 4}).json() == {"score": 4}
+        dashboard = admin.get("/api/admin").json()
+        assert dashboard["ratings"] == {
+            "count": 1,
+            "average": 4.0,
+            "distribution": [0, 0, 0, 1, 0],
+        }
+        assert dashboard["agents"]["sources"]["template"] >= 1
+        event = f"/api/admin/users/{account['id']}/event"
+        assert action(admin, event, {"kind": "reset"}).status_code == 200
+        assert admin.get("/api/admin").json()["ratings"]["count"] == 0

@@ -78,6 +78,7 @@ export function App() {
   const [modal, setModal] = useState<'account' | 'topup' | 'checkout' | null>(null)
   const [basket, setBasket] = useState<Product[]>([])
   const [decision, setDecision] = useState<Decision | null>(null)
+  const [rating, setRating] = useState(0)
   const [pending, setPending] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -173,11 +174,18 @@ export function App() {
   }
 
   function checkout(items: Product[]) {
-    requireUser(() => { setError(''); setBasket(items); setDecision(null); setModal('checkout') })
+    requireUser(() => { setError(''); setBasket(items); setDecision(null); setRating(0); setModal('checkout') })
   }
 
   function quote() {
     return run(async () => setDecision(await api<Decision>('/quote', 'POST', { product_ids: basket.map((p) => p.id) })))
+  }
+
+  function rate(score: number) {
+    if (!decision?.id) return
+    const id = decision.id
+    setRating(score)
+    void api(`/quotes/${id}/rating`, 'POST', { score }).catch(() => setRating(0))
   }
 
   function purchase(method: 'wallet' | 'bnpl') {
@@ -611,6 +619,13 @@ export function App() {
               <div className="meter-track"><i className={decision.total - (decision.amounts[0] ?? 0) > decision.limit ? 'over' : ''} style={{ width: `${Math.min(100, decision.limit ? (decision.total - (decision.amounts[0] ?? 0)) / decision.limit * 100 : 100)}%` }} /></div>
               <div className="meter-legend"><span>В рассрочку {money(decision.total - (decision.amounts[0] ?? 0))}</span><span>Лимит {money(decision.limit)}</span></div>
             </div>
+            {decision.limit_text && <p className="verdict-limit">{decision.limit_text}</p>}
+            {decision.id && <div className="clarity" role="group" aria-label="Насколько понятно объяснение">
+              <span>{rating ? 'Спасибо, оценка учтена' : 'Насколько понятно объяснение?'}</span>
+              <div className="clarity-scale">{[1, 2, 3, 4, 5].map((score) => <button key={score} type="button" aria-pressed={rating === score}
+                className={rating === score ? 'active' : ''} onClick={() => rate(score)}>{score}</button>)}</div>
+              <small className="muted">1 — непонятно, 5 — всё ясно</small>
+            </div>}
             {decision.approved && <>
               <Ribbon size="md" parts={decision.amounts.map((amount, index) => ({ amount, due: addDays(today, index * 7), status: index === 0 ? 'paid' : 'draft', caption: partCaption(index) }))} />
               <button className="button primary block large" disabled={pending} onClick={() => void purchase('bnpl')}>Оформить частями, сегодня {money(decision.amounts[0] ?? 0)}</button>

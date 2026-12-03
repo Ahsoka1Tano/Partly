@@ -3,9 +3,16 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Item, type Ledger, type Payment, type User } from './api'
 import { Logo } from './ui'
 
+const fallbackLabels: Record<string, string> = {
+  error: 'ошибка связи', numbers: 'изменены суммы', not_one_sentence: 'больше одного предложения', jargon: 'термины', length: 'длина',
+}
+const plural = (count: number) => count % 10 === 1 && count % 100 !== 11 ? 'оценка' : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'оценки' : 'оценок'
+
 type AdminData = {
   today: string; users: User[]; active: number; overdue: number
-  evaluation: { correct: number; total: number }
+  evaluation: { correct: number; explained: number; total: number }
+  ratings: { count: number; average: number | null; distribution: number[] }
+  agents: { sources: Record<string, number>; fallbacks: Record<string, number> }
   active_orders: { id: number; user_id: number; items: Item[]; debt: number }[]
   overdue_payments: (Payment & { user_id: number })[]
   quotes: (Decision & { id: number; user_id: number; day: string })[]
@@ -89,6 +96,7 @@ export function Admin({ back }: { back: () => void }) {
               {Array.from({ length: data.evaluation.total }, (_, index) => <i key={index} className={index < data.evaluation.correct ? 'ok' : 'miss'} />)}
             </div>
             <p className="muted fine">Учебные заявки из partly/reference_cases.csv, цель кейса не ниже 90%.</p>
+            <p className="eval-line"><strong>{data.evaluation.explained} из {data.evaluation.total}</strong> объяснений решения и лимита прошли проверку: одно предложение, точные суммы, без терминов.</p>
           </section>
 
           <section className="card">
@@ -104,6 +112,26 @@ export function Admin({ back }: { back: () => void }) {
                 <button className="button danger-ghost" disabled={pending} onClick={() => { if (window.confirm('Очистить покупки и операции этого демо-профиля?')) void execute(eventPath, { kind: 'reset' }, 'Профиль сброшен') }}>Сбросить профиль</button>
               </div>
             </div> : <p className="muted">Демо-профилей пока нет. Откройте Partly в другом окне браузера и войдите в демо.</p>}
+          </section>
+        </div>
+
+        <div className="duo section">
+          <section className="card">
+            <h2>Понятность объяснений</h2>
+            {data.ratings.count ? <>
+              <p className="eval-score"><strong>{data.ratings.average?.toLocaleString('ru-RU')} из 5</strong><span>средняя оценка, {data.ratings.count} {plural(data.ratings.count)}</span></p>
+              <div className="bars" role="img" aria-label={`Распределение оценок от 1 до 5: ${data.ratings.distribution.join(', ')}`}>
+                {data.ratings.distribution.map((count, index) => <div key={index}><i style={{ height: `${Math.max(4, count / Math.max(...data.ratings.distribution) * 100)}%` }} /><span>{count}</span><small>{index + 1}</small></div>)}
+              </div>
+            </> : <p className="muted">Оценок пока нет. Пользователь ставит оценку от 1 до 5 в окне решения.</p>}
+          </section>
+          <section className="card">
+            <h2>Работа ИИ-агентов</h2>
+            <dl className="agent-stats">
+              <div><dt>Ответы GigaChat</dt><dd>{data.agents.sources.gigachat ?? 0}</dd></div>
+              <div><dt>Шаблонный режим</dt><dd>{data.agents.sources.template ?? 0}</dd></div>
+            </dl>
+            <p className="muted fine">По последним 100 решениям и 100 напоминаниям.{Object.keys(data.agents.fallbacks).length ? ' Отклонённые ответы GigaChat: ' + Object.entries(data.agents.fallbacks).map(([reason, count]) => `${fallbackLabels[reason] ?? reason} — ${count}`).join(', ') + '.' : ' Отклонённых ответов GigaChat нет.'}</p>
           </section>
         </div>
 

@@ -5,7 +5,7 @@ export type Payment = { id: number; order_id: number; number: number; amount: nu
 export type Order = { id: number; day: string; total: number; items: Item[]; method: 'wallet' | 'bnpl'; paid: number }
 export type Notice = { id: number; payment_id: number; day: string; kind: string; text: string; mode: 'template' | 'gigachat'; read: boolean }
 export type Ledger = { id: number; day: string; amount: number; kind: string }
-export type Decision = { approved: boolean; limit: number; reason: string; amounts: number[]; text: string; mode: Notice['mode']; total: number }
+export type Decision = { id?: number; approved: boolean; limit: number; reason: string; amounts: number[]; text: string; limit_text?: string; mode: Notice['mode']; total: number }
 export type Selections = { cart: number[]; favorite: number[] }
 export type Overview = {
   today: string
@@ -40,5 +40,5 @@ export const money = (kopecks: number) => (kopecks % 100 ? rublesWithKopecks : r
 export const day = (value: string) => new Date(value + 'T12:00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
 export const mode = (value: string) => value === 'gigachat' ? 'GigaChat' : 'Шаблонный режим'
 export const ledgerLabels: Record<string, string> = {
-  income: 'Виртуальный доход', expense: 'Дополнительные расходы', topup: 'Пополнение', purchase: 'Покупка', installment: 'Платёж по рассрочке',
+  income: 'Виртуальный доход', expense: 'Дополнительные расходы', salary: 'Доход за неделю', living: 'Регулярные расходы за неделю', topup: 'Пополнение', purchase: 'Покупка', installment: 'Платёж по рассрочке',
 }

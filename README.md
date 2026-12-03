@@ -32,9 +32,13 @@ pnpm --dir frontend dev
 
 ## Интеграции
 
-- **GigaChat.** Укажите `GIGACHAT_CREDENTIALS` и подходящий `GIGACHAT_SCOPE`. Для доверенного корневого сертификата используйте `GIGACHAT_CA_BUNDLE_FILE`. При неудачном запросе в интерфейсе виден «Шаблонный режим». Два графа LangGraph передают модели только тип решения и допустимые формулировки.
+- **GigaChat.** Укажите `GIGACHAT_CREDENTIALS` (Authorization key из личного кабинета) и `GIGACHAT_SCOPE`. Для корневого сертификата Минцифры укажите путь в `GIGACHAT_CA_BUNDLE_FILE`. Модель получает готовое предложение с фактами и только перефразирует его; ответ с изменёнными числами, несколькими предложениями или терминами отклоняется, и виден «Шаблонный режим». Подробнее — в [архитектуре](docs/ARCHITECTURE.md).
 - **Telegram.** Впишите `TELEGRAM_BOT_TOKEN` и `TELEGRAM_BOT_USERNAME` без `@`, перезапустите API и запустите в отдельном терминале `./.venv/Scripts/python -m partly.telegram`. В настройках профиля нажмите «Подключить Telegram», откройте бота и нажмите Start. Ссылка действует десять минут. Доставка в Telegram выполняется один раз на уведомление. При ошибке копия остаётся доступной в Partly.
 - Используйте отдельную учебную базу для демонстрации. Отключите гостевые профили через `PARTLY_DEMO_ENABLED=false`, если они не нужны. При доступе через HTTPS задайте `PARTLY_COOKIE_SECURE=true`.
+
+## Развёртывание
+
+Рабочая версия: https://partly.mooo.com. На сервере код лежит в `/opt/partly`, секреты — в `/opt/partly/.env`, API работает службой `partly.service`, бот — `partly-telegram.service`. Для обновления соберите frontend локально (`pnpm --dir frontend build`), загрузите `frontend/dist` в `/opt/partly/frontend/dist`, затем на сервере выполните `git pull` в `/opt/partly` и `systemctl restart partly`.
 
 ## Проверки
 
@@ -43,4 +47,4 @@ pnpm --dir frontend dev
 pnpm --dir frontend build
 ```
 
-В [финансовой спецификации](docs/FINANCE.md) описаны правила модели и денежные инварианты. [Прогресс и бэклог](docs/PROGRESS.md) содержат статус проверок и дальнейшие задачи.
+В [финансовой спецификации](docs/FINANCE.md) описаны правила модели и денежные инварианты. [Архитектура](docs/ARCHITECTURE.md), [требования и трассировка](docs/REQUIREMENTS.md), [команда](docs/TEAM.md) и [план эксплуатации и тестирования с пользователями](docs/OPERATIONS.md) лежат в `docs/`. [Прогресс и бэклог](docs/PROGRESS.md) содержат статус проверок и дальнейшие задачи.

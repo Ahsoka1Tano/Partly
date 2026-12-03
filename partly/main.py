@@ -40,6 +40,7 @@ from .models import (
     Order,
     Product,
     Quote,
+    Rating,
     Selection,
     TelegramLink,
     User,
@@ -85,6 +86,10 @@ class TopUp(BaseModel):
     amount: Amount
 
 
+class Score(BaseModel):
+    score: int = Field(ge=1, le=5, strict=True)
+
+
 class SimulationEvent(BaseModel):
     kind: Literal["income", "expense", "drain", "reset"]
     amount: Amount | None = None
@@ -105,6 +110,29 @@ def user_row(user):
         "is_demo": user.is_demo,
         "telegram_linked": bool(user.telegram_chat),
     }
+
+
+def ratings_summary(db):
+    scores = list(db.scalars(select(Rating.score)))
+    return {
+        "count": len(scores),
+        "average": round(sum(scores) / len(scores), 2) if scores else None,
+        "distribution": [scores.count(value) for value in range(1, 6)],
+    }
+
+
+def agent_summary(quotes, notices):
+    """Where recent explanations came from and why GigaChat answers were rejected."""
+    sources = {"gigachat": 0, "template": 0}
+    fallbacks = {}
+    for quote in quotes:
+        sources[quote.decision.get("mode", "template")] += 1
+        reason = quote.decision.get("fallback")
+        if reason and reason != "disabled":
+            fallbacks[reason] = fallbacks.get(reason, 0) + 1
+    for notice in notices:
+        sources[notice.mode] += 1
+    return {"sources": sources, "fallbacks": fallbacks}
 
 
 def create_app(url=None):
@@ -331,13 +359,38 @@ def create_app(url=None):
         result = {
             **agent["decision"],
             "text": agent["text"],
+            "limit_text": agent["limit_text"],
             "mode": agent["mode"],
+            "fallback": agent["fallback"],
             "items": items,
             "total": total,
         }
         with transaction(engine, write=True) as db:
-            db.add(Quote(user_id=user_id, day=day, decision=result))
-        return result
+            row = Quote(user_id=user_id, day=day, decision=result)
+            db.add(row)
+            db.flush()
+            return {**result, "id": row.id}
+
+    @app.post("/api/quotes/{quote_id}/rating")
+    def rate(quote_id: int, data: Score, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            quote = db.get(Quote, quote_id)
+            if not quote or quote.user_id != user.id:
+                raise HTTPException(404, "Решение не найдено")
+            row = db.get(Rating, quote_id)
+            if row:
+                row.score = data.score
+            else:
+                db.add(
+                    Rating(
+                        quote_id=quote_id,
+                        user_id=user.id,
+                        score=data.score,
+                        day=today(db),
+                    )
+                )
+            return {"score": data.score}
 
     @app.post("/api/checkout")
     def buy(data: Checkout, key: Key, token: Token = None):
@@ -443,6 +496,8 @@ def create_app(url=None):
                     for u in db.scalars(select(User).order_by(User.id.desc()))
                 ],
                 "evaluation": evaluation(),
+                "ratings": ratings_summary(db),
+                "agents": agent_summary(quotes, notices),
                 "quotes": [
                     {"id": q.id, "user_id": q.user_id, "day": q.day, **q.decision}
                     for q in quotes

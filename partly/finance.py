@@ -17,7 +17,8 @@ from .models import (
     Selection,
     Wallet,
 )
-from .risk import REASONS, Profile, assess, available_limit
+from .agents import decision_sentence, limit_sentence
+from .risk import Profile, assess, available_limit
 
 
 def today(db):
@@ -117,11 +118,13 @@ def checkout(db, user_id, product_ids, method, rules):
     wallet = db.get(Wallet, user_id)
     day = today(db)
     if method == "bnpl":
-        decision = assess(profile(db, user_id), total, rules)
+        snapshot = profile(db, user_id)
+        decision = assess(snapshot, total, rules)
         result = {
             **asdict(decision),
             "amounts": list(decision.amounts),
-            "text": REASONS[decision.reason],
+            "text": decision_sentence(snapshot, total, decision),
+            "limit_text": limit_sentence(snapshot, rules, decision.limit),
             "mode": "template",
             "items": items,
             "total": total,

@@ -68,6 +68,17 @@ class Quote(Base):
     decision: Mapped[dict] = mapped_column(JSON)
 
 
+class Rating(Base):
+    """How clear the user found an explanation, from 1 to 5."""
+
+    __tablename__ = "ratings"
+    __table_args__ = (CheckConstraint("score BETWEEN 1 AND 5"),)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    score: Mapped[int]
+    day: Mapped[date]
+
+
 class Order(Base):
     __tablename__ = "orders"
     __table_args__: ClassVar = {"sqlite_autoincrement": True}

@@ -1,9 +1,10 @@
 import asyncio
-from datetime import timedelta
+from datetime import date, timedelta
+from os import getenv
 
 from sqlalchemy import delete, select
 
-from .agents import REMINDER, REMINDERS
+from .agents import REMINDER, classify_reminder
 from .database import transaction
 from .finance import create_wallet, pay, post, today
 from .models import (
@@ -13,6 +14,7 @@ from .models import (
     Notice,
     Order,
     Quote,
+    Rating,
     Selection,
     User,
     Wallet,
@@ -20,59 +22,75 @@ from .models import (
 from .telegram import configured_bot, send_notice
 
 
+def weekly_cashflow(db, day):
+    """Credit a week of the profile's monthly income, then spend a week of its
+    monthly expenses, never below a zero balance."""
+    for wallet in db.scalars(select(Wallet).order_by(Wallet.user_id)):
+        post(db, wallet, wallet.income * 7 // 30, "salary", day)
+        post(db, wallet, -min(wallet.balance, wallet.expenses * 7 // 30), "living", day)
+
+
+def product_label(order):
+    names = [item["name"] for item in order.items]
+    return names[0] if len(names) == 1 else f"{names[0]} и ещё {len(names) - 1}"
+
+
 def advance(db):
     day = today(db) + timedelta(days=7)
     db.get(Clock, 1).today = day
-    notices = []
     pending = db.execute(
-        select(Installment, Order.user_id)
+        select(Installment, Order)
         .join(Order)
         .where(Installment.paid.is_(None), Installment.due <= day + timedelta(days=7))
         .order_by(Installment.due, Installment.id)
     ).all()
+    # Payments due this week are collected first; the week's income arrives after.
+    for payment, order in pending:
+        if payment.due <= day:
+            wallet = db.get(Wallet, order.user_id)
+            if wallet.balance >= payment.amount:
+                pay(db, wallet, payment, day)
+            else:
+                payment.failed_on = payment.failed_on or day
+    if getenv("PARTLY_WEEKLY_CASHFLOW", "true").lower() == "true":
+        weekly_cashflow(db, day)
     existing = {
         (payment_id, kind)
         for payment_id, kind in db.execute(select(Notice.installment_id, Notice.kind))
     }
-    for payment, user_id in pending:
-        wallet = db.get(Wallet, user_id)
-        if payment.due <= day and wallet.balance >= payment.amount:
-            pay(db, wallet, payment, day)
+    notices = []
+    for payment, order in pending:
+        if payment.paid:
             continue
-        if payment.due <= day:
-            payment.failed_on = payment.failed_on or day
         kind = "overdue" if payment.failed_on else "upcoming"
         if (payment.id, kind) in existing:
             continue
-        reason = (
-            "low_balance"
-            if kind == "upcoming" and wallet.balance < payment.amount
-            else kind
-        )
+        wallet = db.get(Wallet, order.user_id)
+        facts = {
+            "overdue": kind == "overdue",
+            "amount": payment.amount,
+            "balance": wallet.balance,
+            "due": payment.due,
+            "product": product_label(order),
+        }
+        state = classify_reminder(facts)
         row = Notice(
-            user_id=user_id,
+            user_id=order.user_id,
             installment_id=payment.id,
             day=day,
             kind=kind,
-            text=REMINDERS[reason][0],
+            text=state["reference"],
             mode="template",
         )
         db.add(row)
         db.flush()
-        notices.append(
-            {
-                "id": row.id,
-                "amount": payment.amount,
-                "balance": wallet.balance,
-                "overdue": kind == "overdue",
-            }
-        )
+        notices.append({"id": row.id, **facts, "due": payment.due.isoformat()})
     return {"today": day.isoformat(), "notices": notices}
 
 
 def enrich_notices(engine, notices):
     for notice in notices:
-        state = REMINDER.invoke(notice)
+        state = REMINDER.invoke({**notice, "due": date.fromisoformat(notice["due"])})
         chat = None
         with transaction(engine, write=True) as db:
             row = db.get(Notice, notice["id"])
@@ -91,7 +109,7 @@ def enrich_notices(engine, notices):
 
 def reset_demo(db, user: User):
     orders = select(Order.id).where(Order.user_id == user.id)
-    for model in (Ledger, Notice, Quote, Selection):
+    for model in (Ledger, Notice, Rating, Quote, Selection):
         db.execute(delete(model).where(model.user_id == user.id))
     db.execute(delete(Installment).where(Installment.order_id.in_(orders)))
     db.execute(delete(Order).where(Order.user_id == user.id))
