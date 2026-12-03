@@ -69,11 +69,11 @@ EXAMPLES = (
 )
 # Words a rephrasing must keep so that the meaning cannot flip.
 KEEP = {
-    "approved": (r"одобр", r"перв", r"оста[тн]", r"лимит"),
-    "limit": (r"оста[тн]", r"перв", r"лимит"),
+    "approved": (r"одобр", r"перв", r"оста[тнв]", r"лимит"),
+    "limit": (r"оста[тнв]", r"перв", r"лимит"),
     "balance": (r"перв", r"баланс"),
     "overdue": (r"просроч",),
-    "upcoming": (r"спи[сш]", r"оставьте"),
+    "upcoming": (r"спи[сш]|сним", r"баланс", r"оставьте|убедитесь|проверьте|проследите|держите"),
     "low_balance": (r"спи[сш]", r"пополн"),
     "overdue_notice": (r"просроч", r"пополн", r"«Платежи»"),
 }

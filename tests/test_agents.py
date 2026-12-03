@@ -163,3 +163,18 @@ def test_agent_transport_failure_uses_visible_template(monkeypatch):
     assert reminder["reason"] == "overdue"
     assert (reminder["mode"], reminder["fallback"]) == ("template", "error")
     assert reminder["text"] == reminder["reference"]
+
+
+def test_synonyms_with_the_same_meaning_are_accepted():
+    approved = (
+        "Покупка одобрена: первый платёж 3 000 ₽ есть на балансе, а остаток "
+        "9 000 ₽ укладывается в лимит 50 000 ₽."
+    )
+    answer = (
+        "Покупка одобрена: первый платёж 3 000 ₽ уже есть на вашем балансе, а оставшаяся "
+        "сумма 9 000 ₽ вписывается в лимит 50 000 ₽."
+    )
+    assert agents.check_sentence(answer, approved, agents.KEEP["approved"]) is None
+    upcoming = agents.reminder_sentence("upcoming", 312500, date(2026, 12, 18), "наушники", 900000)
+    answer = "18 декабря снимем 3 125 ₽ за наушники, убедитесь, что эта сумма есть на вашем балансе."
+    assert agents.check_sentence(answer, upcoming, agents.KEEP["upcoming"]) is None
