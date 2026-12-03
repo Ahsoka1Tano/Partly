@@ -33,6 +33,7 @@ JARGON = (
     "скоринг", "андеррайт", "bnpl", "дефолт", "аннуитет", "амортиз",
     "кредитн", "рейтинг", "dti", "пдн", "нейросет", "модель",
 )
+GIGACHAT_URL = "https://gigachat.devices.sberbank.ru/api/v1"
 NUMBER = re.compile(r"\d(?:[\d\s  ]*\d)?(?:,\d+)?")
 SYSTEM = (
     "Ты помогаешь учебному сервису оплаты частями Partly разговаривать с "
@@ -143,6 +144,8 @@ def rephrase(reference: str) -> dict:
             credentials=credentials,
             scope=getenv("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS",
             model=getenv("GIGACHAT_MODEL") or "GigaChat",
+            # The SDK default host is unreachable from some networks; this one is stable.
+            base_url=getenv("GIGACHAT_BASE_URL") or GIGACHAT_URL,
             ca_bundle_file=getenv("GIGACHAT_CA_BUNDLE_FILE") or None,
             timeout=float(getenv("GIGACHAT_TIMEOUT") or 12),
         ) as chat:
