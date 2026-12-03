@@ -78,7 +78,7 @@ def test_gigachat_rephrasing_is_shown_only_when_it_keeps_the_facts(monkeypatch):
     assert quote["mode"] == "gigachat" and quote["fallback"] is None
     assert quote["text"] == good
     # The model only sees the factual sentence, never the decision rules.
-    assert plain(requests[0]["messages"][1]["content"]) == (
+    assert plain(requests[0]["messages"][-1]["content"]) == (
         "Для первого платежа нужно 2 500 ₽, а на балансе сейчас 1 234,56 ₽."
     )
 
@@ -126,6 +126,12 @@ def test_reminders_name_the_amount_date_and_product(monkeypatch):
         assert agents.check_sentence(result["text"], result["reference"], result["keep"]) is None
     flipped = "16 декабря спишем 3 247,50 ₽ за Sonic Studio Max и оставим их на балансе."
     assert agents.check_sentence(flipped, ok["reference"], ok["keep"]) == "meaning"
+
+
+def test_few_shot_examples_pass_their_own_checks():
+    keys = ("approved", "limit", "balance", "overdue", "low_balance")
+    for (reference, answer), key in zip(agents.EXAMPLES, keys):
+        assert agents.check_sentence(answer, reference, agents.KEEP[key]) is None
 
 
 def test_limit_refusal_must_keep_what_exceeds_the_limit():
