@@ -128,6 +128,14 @@ def test_reminders_name_the_amount_date_and_product(monkeypatch):
     assert agents.check_sentence(flipped, ok["reference"], ok["keep"]) == "meaning"
 
 
+def test_limit_refusal_must_keep_what_exceeds_the_limit():
+    profile = Profile(income=6_000_000, expenses=3_500_000, balance=2_500_000)
+    quote = agents.UNDERWRITER.invoke({"profile": profile, "price": 7_499_000, "rules": Rules()})
+    # A live GigaChat answer that read the remainder as the user's balance.
+    wrong = "У вас осталось 56 242,50 ₽, но это больше, чем ваш лимит в 50 000 ₽."
+    assert agents.check_sentence(wrong, quote["reference"], quote["keep"]) == "meaning"
+
+
 def test_agent_transport_failure_uses_visible_template(monkeypatch):
     monkeypatch.setenv("GIGACHAT_CREDENTIALS", "synthetic-sdk-fixture")
 

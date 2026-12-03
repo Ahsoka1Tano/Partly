@@ -46,9 +46,9 @@ SYSTEM = (
 )
 # Words a rephrasing must keep so that the meaning cannot flip.
 KEEP = {
-    "approved": (r"одобр", r"лимит"),
-    "limit": (r"лимит",),
-    "balance": (r"баланс",),
+    "approved": (r"одобр", r"перв", r"остат", r"лимит"),
+    "limit": (r"остат", r"перв", r"лимит"),
+    "balance": (r"перв", r"баланс"),
     "overdue": (r"просроч",),
     "upcoming": (r"спи[сш]", r"оставьте"),
     "low_balance": (r"спи[сш]", r"пополн"),
