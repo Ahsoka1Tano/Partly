@@ -39,9 +39,21 @@ SYSTEM = (
     "Ты помогаешь учебному сервису оплаты частями Partly разговаривать с "
     "клиентом. Перепиши текст одним коротким предложением простыми словами, "
     "по-дружески и на «вы». Сохрани смысл и все числа ровно так, как они "
-    "написаны. Не добавляй других чисел, советов, извинений и терминов. "
-    "Ответь только этим предложением."
+    "написаны, суммы — со знаком ₽. Сохрани, кто что делает: сервис "
+    "списывает деньги, а клиента просят пополнить кошелёк или оставить сумму "
+    "на балансе. Говори «баланс» и «кошелёк», а не «счёт». Не добавляй других "
+    "чисел, советов, извинений и терминов. Ответь только этим предложением."
 )
+# Words a rephrasing must keep so that the meaning cannot flip.
+KEEP = {
+    "approved": (r"одобр", r"лимит"),
+    "limit": (r"лимит",),
+    "balance": (r"баланс",),
+    "overdue": (r"просроч",),
+    "upcoming": (r"спи[сш]", r"оставьте"),
+    "low_balance": (r"спи[сш]", r"пополн"),
+    "overdue_notice": (r"просроч", r"пополн", r"«Платежи»"),
+}
 
 
 NBSP = " "
@@ -66,7 +78,7 @@ def numbers(text: str) -> list[str]:
     return found
 
 
-def check_sentence(text: str, reference: str) -> str | None:
+def check_sentence(text: str, reference: str, keep: tuple[str, ...] = ()) -> str | None:
     """Return why a sentence is rejected, or None when it can be shown."""
     text = text.strip()
     if not 15 <= len(text) <= 260 or "\n" in text:
@@ -78,6 +90,10 @@ def check_sentence(text: str, reference: str) -> str | None:
         return "jargon"
     if sorted(numbers(text)) != sorted(numbers(reference)):
         return "numbers"
+    if text.count("₽") != reference.count("₽"):
+        return "currency"
+    if not all(re.search(stem, text, re.IGNORECASE) for stem in keep):
+        return "meaning"
     return None
 
 
@@ -134,7 +150,7 @@ def reminder_sentence(kind: str, amount: int, due: date, product: str, balance: 
     )
 
 
-def rephrase(reference: str) -> dict:
+def rephrase(reference: str, keep: tuple[str, ...] = ()) -> dict:
     """Ask GigaChat to rephrase a factual sentence; keep it only if it passes."""
     credentials = getenv("GIGACHAT_CREDENTIALS")
     if not credentials:
@@ -155,7 +171,7 @@ def rephrase(reference: str) -> dict:
                         {"role": "system", "content": SYSTEM},
                         {"role": "user", "content": reference},
                     ],
-                    "temperature": 0.3,
+                    "temperature": 0.2,
                     "max_tokens": 120,
                 }
             )
@@ -167,7 +183,7 @@ def rephrase(reference: str) -> dict:
     except (GigaChatException, HTTPError, OSError, ValidationError, ValueError) as error:
         logger.warning("GigaChat fallback (%s)", type(error).__name__)
         return {"text": reference, "mode": "template", "fallback": "error"}
-    problem = check_sentence(answer, reference)
+    problem = check_sentence(answer, reference, keep)
     if problem:
         logger.info("GigaChat answer rejected: %s", problem)
         return {"text": reference, "mode": "template", "fallback": problem}
@@ -180,6 +196,7 @@ class AgentState(TypedDict, total=False):
     rules: Rules
     decision: dict
     reference: str
+    keep: tuple[str, ...]
     limit_text: str
     kind: str
     overdue: bool
@@ -199,12 +216,13 @@ def evaluate(state: AgentState):
         "decision": asdict(decision),
         "reason": decision.reason,
         "reference": decision_sentence(state["profile"], state["price"], decision),
+        "keep": KEEP[decision.reason],
         "limit_text": limit_sentence(state["profile"], state["rules"], decision.limit),
     }
 
 
 def explain(state: AgentState):
-    return rephrase(state["reference"])
+    return rephrase(state["reference"], state["keep"])
 
 
 def classify_reminder(state: AgentState):
@@ -216,11 +234,12 @@ def classify_reminder(state: AgentState):
     reference = reminder_sentence(
         reason, state["amount"], state["due"], state["product"], state["balance"]
     )
-    return {"reason": reason, "reference": reference}
+    keep = KEEP["overdue_notice" if reason == "overdue" else reason]
+    return {"reason": reason, "reference": reference, "keep": keep}
 
 
 def phrase_reminder(state: AgentState):
-    return rephrase(state["reference"])
+    return rephrase(state["reference"], state["keep"])
 
 
 UNDERWRITER = (

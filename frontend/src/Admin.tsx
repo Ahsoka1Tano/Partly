@@ -4,7 +4,7 @@ import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Item
 import { Logo } from './ui'
 
 const fallbackLabels: Record<string, string> = {
-  error: 'ошибка связи', numbers: 'изменены суммы', not_one_sentence: 'больше одного предложения', jargon: 'термины', length: 'длина',
+  error: 'ошибка связи', numbers: 'изменены суммы', not_one_sentence: 'больше одного предложения', jargon: 'термины', length: 'длина', currency: 'убран знак ₽', meaning: 'потерян смысл',
 }
 const plural = (count: number) => count % 10 === 1 && count % 100 !== 11 ? 'оценка' : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'оценки' : 'оценок'
 

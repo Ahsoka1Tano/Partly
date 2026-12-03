@@ -91,6 +91,8 @@ def test_rejected_rephrasings_fall_back_to_the_template(monkeypatch):
         "not_one_sentence": "Не хватает денег. Нужно 2 500 ₽, на балансе 1 234,56 ₽.",
         "jargon": "Скоринг отказал: нужно 2 500 ₽, а на балансе 1 234,56 ₽.",
         "length": "Нет.",
+        "currency": "Для первого платежа нужно 2 500 рублей, а на балансе 1 234,56 ₽.",
+        "meaning": "Для первого платежа нужно 2 500 ₽, а у вас 1 234,56 ₽.",
     }
     for problem, answer in cases.items():
         fake_gigachat(monkeypatch, [answer])
@@ -121,7 +123,9 @@ def test_reminders_name_the_amount_date_and_product(monkeypatch):
     ok = agents.REMINDER.invoke({**state, "balance": 500_000, "overdue": False})
     assert ok["reason"] == "upcoming"
     for result in (low, late, ok):
-        assert agents.check_sentence(result["text"], result["reference"]) is None
+        assert agents.check_sentence(result["text"], result["reference"], result["keep"]) is None
+    flipped = "16 декабря спишем 3 247,50 ₽ за Sonic Studio Max и оставим их на балансе."
+    assert agents.check_sentence(flipped, ok["reference"], ok["keep"]) == "meaning"
 
 
 def test_agent_transport_failure_uses_visible_template(monkeypatch):

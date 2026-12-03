@@ -1,7 +1,7 @@
 import csv
 from pathlib import Path
 
-from .agents import check_sentence, decision_sentence, limit_sentence
+from .agents import KEEP, check_sentence, decision_sentence, limit_sentence
 from .risk import DEFAULT_RULES, Profile, assess
 
 
@@ -38,9 +38,10 @@ def evaluation():
             reason,
             reason == "approved",
         )
-        sentences = (
-            decision_sentence(profile, price, result),
-            limit_sentence(profile, DEFAULT_RULES, result.limit),
+        decision = decision_sentence(profile, price, result)
+        limit_text = limit_sentence(profile, DEFAULT_RULES, result.limit)
+        explained += (
+            check_sentence(decision, decision, KEEP[result.reason]) is None
+            and check_sentence(limit_text, limit_text) is None
         )
-        explained += all(check_sentence(s, s) is None for s in sentences)
     return {"correct": correct, "explained": explained, "total": len(cases)}
