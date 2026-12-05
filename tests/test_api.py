@@ -70,8 +70,8 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
             == 200
         )
         account = user.post("/api/auth/demo").json()
-        assert user.get("/api/admin").status_code == 403
-        assert action(user, "/api/admin/advance", {}).status_code == 403
+        # The panel is open to every user, but shows only their own profile.
+        assert [row["id"] for row in user.get("/api/admin").json()["users"]] == [account["id"]]
         assert (
             user.post(
                 "/api/auth/register",
@@ -279,3 +279,26 @@ def test_users_rate_explanations_and_admin_sees_the_summary(tmp_path, monkeypatc
         event = f"/api/admin/users/{account['id']}/event"
         assert action(admin, event, {"kind": "reset"}).status_code == 200
         assert admin.get("/api/admin").json()["ratings"]["count"] == 0
+
+
+def test_every_user_opens_the_panel_but_only_sees_and_changes_their_own_data(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    app = create_app(f"sqlite:///{tmp_path.as_posix()}/panel.sqlite3")
+    with TestClient(app) as guest, TestClient(app) as first, TestClient(app) as second:
+        assert guest.get("/api/admin").status_code == 401
+        assert action(guest, "/api/admin/advance", {}).status_code == 401
+        mine = first.post("/api/auth/demo").json()
+        other = second.post(
+            "/api/auth/register",
+            json={"name": "Тест", "email": "tester@example.com", "password": "test-only-pass"},
+        ).json()
+        assert action(second, f"/api/admin/users/{mine['id']}/event", {"kind": "drain"}).status_code == 404
+        own = f"/api/admin/users/{other['id']}/event"
+        assert action(second, own, {"kind": "drain"}).json()["balance"] == 0
+        assert action(second, own, {"kind": "reset"}).status_code == 404
+        assert action(first, f"/api/admin/users/{mine['id']}/event", {"kind": "drain"}).status_code == 200
+        panel = first.get("/api/admin").json()
+        assert [row["id"] for row in panel["users"]] == [mine["id"]]
+        assert all(row["user_id"] == mine["id"] for row in panel["ledger"])
+        assert "tester@example.com" not in str(panel)
+        assert action(first, "/api/admin/advance", {}).status_code == 200

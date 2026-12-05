@@ -471,18 +471,28 @@ def create_app(url=None):
     @app.get("/api/admin")
     def admin_dashboard(token: Token = None):
         with transaction(engine) as db:
-            current_user(db, token, admin=True)
+            viewer = current_user(db, token)
+
+            def own(query, column):
+                """Every signed-in user opens the panel; only the admin sees everyone."""
+                return query if viewer.is_admin else query.where(column == viewer.id)
+
             quotes = list(
-                db.scalars(select(Quote).order_by(Quote.id.desc()).limit(100))
+                db.scalars(
+                    own(select(Quote), Quote.user_id).order_by(Quote.id.desc()).limit(100)
+                )
             )
             notices = list(
-                db.scalars(select(Notice).order_by(Notice.id.desc()).limit(100))
+                db.scalars(
+                    own(select(Notice), Notice.user_id).order_by(Notice.id.desc()).limit(100)
+                )
             )
-            open_payments = (
-                select(Installment, Order).join(Order).where(Installment.paid.is_(None))
+            open_payments = own(
+                select(Installment, Order).join(Order).where(Installment.paid.is_(None)),
+                Order.user_id,
             )
             active_orders = db.execute(
-                select(Order, func.sum(Installment.amount))
+                own(select(Order, func.sum(Installment.amount)), Order.user_id)
                 .join(Installment)
                 .where(Installment.paid.is_(None))
                 .group_by(Order.id)
@@ -493,7 +503,7 @@ def create_app(url=None):
                 "today": today(db),
                 "users": [
                     user_row(u)
-                    for u in db.scalars(select(User).order_by(User.id.desc()))
+                    for u in db.scalars(own(select(User), User.id).order_by(User.id.desc()))
                 ],
                 "evaluation": evaluation(),
                 "ratings": ratings_summary(db),
@@ -513,12 +523,13 @@ def create_app(url=None):
                     for n in notices
                 ],
                 "active": db.scalar(
-                    select(func.count(func.distinct(Installment.order_id))).where(
-                        Installment.paid.is_(None)
-                    )
+                    own(
+                        select(func.count(func.distinct(Installment.order_id))).join(Order),
+                        Order.user_id,
+                    ).where(Installment.paid.is_(None))
                 ),
                 "overdue": db.scalar(
-                    select(func.count(Installment.id)).where(
+                    own(select(func.count(Installment.id)).join(Order), Order.user_id).where(
                         Installment.paid.is_(None), Installment.failed_on.is_not(None)
                     )
                 ),
@@ -548,7 +559,7 @@ def create_app(url=None):
                         "day": row.day,
                     }
                     for row in db.scalars(
-                        select(Ledger).order_by(Ledger.id.desc()).limit(100)
+                        own(select(Ledger), Ledger.user_id).order_by(Ledger.id.desc()).limit(100)
                     )
                 ],
             }
@@ -556,17 +567,20 @@ def create_app(url=None):
     @app.post("/api/admin/advance")
     def advance_week(key: Key, tasks: BackgroundTasks, token: Token = None):
         with transaction(engine, write=True) as db:
-            admin = current_user(db, token, admin=True)
-            result = idempotent(db, admin.id, key, ["advance"], lambda: advance(db))
+            # Any signed-in user may move the shared virtual clock: it is a study demo.
+            viewer = current_user(db, token)
+            result = idempotent(db, viewer.id, key, ["advance"], lambda: advance(db))
             tasks.add_task(enrich_notices, engine, result["notices"])
             return {"today": result["today"]}
 
     @app.post("/api/admin/users/{user_id}/event")
     def simulate(user_id: int, data: SimulationEvent, key: Key, token: Token = None):
         with transaction(engine, write=True) as db:
-            admin = current_user(db, token, admin=True)
+            admin = current_user(db, token)
             user = db.get(User, user_id)
-            if not user or not user.is_demo:
+            # The admin manages demo profiles; everyone else only their own wallet.
+            allowed = user and (user.is_demo if admin.is_admin else user.id == admin.id)
+            if not allowed or (data.kind == "reset" and not user.is_demo):
                 raise HTTPException(404, "Демонстрационный профиль не найден")
 
             def execute():

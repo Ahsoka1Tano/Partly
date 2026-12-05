@@ -1,7 +1,7 @@
 import {
   ArrowLeft, Backpack, Bell, Bot, CalendarClock, ChartNoAxesColumn, ChevronRight, CircleAlert, CircleCheck,
   Grid2X2, Headphones, Heart, House, Keyboard, Laptop, Layers, LogOut, NotebookPen, Package, Plus, Search,
-  Send, Shirt, ShieldCheck, ShoppingBag, Smartphone, Speaker, UserRound, Wallet, CreditCard,
+  Send, Shirt, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Speaker, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
@@ -264,9 +264,9 @@ export function App() {
         </button>
         <a className="product-name" href={'#product/' + product.id}>{product.name}</a>
         <p className="product-category">{product.category}</p>
-        <button className={`cart-button ${inCart ? 'selected' : ''}`} aria-pressed={inCart} disabled={pending} onClick={() => void toggle('cart', product)}>
-          <ShoppingBag size={17} />{inCart ? 'В корзине' : 'В корзину'}
-        </button>
+        {/* Once the product is in the cart, the button leads to the cart instead of adding it again. */}
+        {inCart ? <a className="cart-button selected" href="#cart"><ShoppingBag size={17} />В корзину</a>
+          : <button className="cart-button" disabled={pending} onClick={() => void toggle('cart', product)}><Plus size={17} />Добавить</button>}
       </div>
     </article>
   }
@@ -321,7 +321,6 @@ export function App() {
     return <div className="empty"><Icon size={30} strokeWidth={1.6} /><p>{text}</p>{action && <button className="button primary" onClick={action.onClick}>{action.label}</button>}</div>
   }
 
-  if (page === 'admin' && user?.is_admin) return <Admin back={() => go('home')} />
   return <>
     <header className="top"><div className="wrapper top-inner">
       <a className="logo" href="#home" aria-label="Partly, главная"><Logo />Partly</a>
@@ -331,6 +330,7 @@ export function App() {
       <div className="top-actions">
         <a className="icon" href="#favorite" aria-label="Избранное"><Heart size={21} /></a>
         <a className="icon counted" href="#cart" aria-label={`Корзина, товаров: ${cart.length}`}><ShoppingBag size={21} />{cart.length > 0 && <span>{cart.length}</span>}</a>
+        <a className="icon" href="#admin" aria-label="Панель управления" aria-current={page === 'admin' ? 'page' : undefined}><SlidersHorizontal size={21} /></a>
         <a className="icon counted" href="#notices" aria-label={`Уведомления, непрочитанных: ${unread}`}><Bell size={21} />{unread > 0 && <span>{unread}</span>}</a>
         {user ? <a className="avatar" href="#settings" aria-label="Профиль">{user.name.slice(0, 1).toUpperCase()}</a>
           : <button className="button dark small" onClick={() => setModal('account')}>Войти</button>}
@@ -454,7 +454,9 @@ export function App() {
             </div>
             <div className="detail-actions">
               <button className="button primary large" onClick={() => checkout([selectedProduct])}>Купить</button>
-              <button className="button ghost large" disabled={pending} onClick={() => void toggle('cart', selectedProduct)}>{cart.some((p) => p.id === selectedProduct.id) ? 'Убрать из корзины' : 'В корзину'}</button>
+              {cart.some((p) => p.id === selectedProduct.id)
+                ? <a className="button ghost large" href="#cart">В корзину</a>
+                : <button className="button ghost large" disabled={pending} onClick={() => void toggle('cart', selectedProduct)}>Добавить в корзину</button>}
               <button className={`icon favorite-inline ${selections.favorite.includes(selectedProduct.id) ? 'selected' : ''}`} aria-pressed={selections.favorite.includes(selectedProduct.id)} aria-label="В избранное" disabled={pending} onClick={() => void toggle('favorite', selectedProduct)}><Heart size={20} /></button>
             </div>
             <p className="muted fine">Перед оформлением Partly проверит лимит и объяснит решение.</p>
@@ -563,7 +565,7 @@ export function App() {
             </div>
           </section>}
           <section className="card row-actions">
-            {user.is_admin && <a className="button dark" href="#admin">Панель управления</a>}
+            <a className="button dark" href="#admin">Панель управления</a>
             <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
               await api('/auth/logout', 'POST'); setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
             })}><LogOut size={17} />Выйти</button>
@@ -571,7 +573,11 @@ export function App() {
         </div>}
       </>}
 
-      {page === 'admin' && !loading && emptyState(ShieldCheck, 'Панель управления доступна только администратору.', user ? undefined : { label: 'Войти', onClick: () => setModal('account') })}
+      {page === 'admin' && user && <Admin user={user} changed={() => void refresh().catch(() => undefined)} />}
+      {page === 'admin' && !user && !loading && <>
+        <div className="page-heading"><h1>Панель управления</h1></div>
+        {emptyState(SlidersHorizontal, 'Войдите, чтобы управлять временем и балансом.', { label: 'Войти', onClick: () => setModal('account') })}
+      </>}
       {!loading && ((page.startsWith('product/') && !selectedProduct) || (!heading && !selectedProduct && !['home', 'admin'].includes(page))) &&
         emptyState(Search, 'Такой страницы нет.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}
     </main>
