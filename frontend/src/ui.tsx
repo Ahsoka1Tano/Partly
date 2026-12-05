@@ -42,18 +42,27 @@ export function Modal({ title, children, close, wide = false }: { title: string;
   </dialog>
 }
 
+/** Upper bound of the limit in kopecks, the same as MAXIMUM_LIMIT in partly/risk.py. */
+const MAXIMUM_LIMIT = 10_000_000
+
 export function LimitChain({ overview }: { overview: Overview }) {
   const { income, expenses, overdue, paid_late_count, discipline_percent } = overview.profile
   const free = Math.max(0, income - expenses)
+  const capped = !overdue && overview.limit >= MAXIMUM_LIMIT
   const steps: { label: string; value: string; tone?: string; op?: string }[] = [
     { label: 'Доход в месяц', value: money(income) },
     { label: 'Регулярные расходы', value: money(expenses), op: '−' },
     { label: 'Свободный доход', value: money(free), op: '=' },
-    { label: 'Половина свободного дохода', value: '× 0,5' },
+    { label: 'Половина свободного дохода · × 0,5', value: money(Math.floor(free / 2)), op: '=' },
   ]
-  if (overview.debt) steps.push({ label: 'Текущий долг', value: money(overview.debt), op: '−' })
-  if (paid_late_count > 0) steps.push({ label: `Погашенные просрочки · ${paid_late_count}`, value: `× ${discipline_percent}%`, tone: 'warn' })
+  if (overview.debt) steps.push({ label: 'Остаток текущего долга', value: money(overview.debt), op: '−' })
+  if (paid_late_count > 0) steps.push({ label: `Платёжная дисциплина · погашенных просрочек: ${paid_late_count}`, value: `${discipline_percent}%`, op: '×', tone: 'warn' })
+  if (capped) steps.push({ label: 'Верхний предел лимита', value: money(MAXIMUM_LIMIT), op: '≤' })
+  const note = overdue ? '' : paid_late_count > 0
+    ? 'Каждая погашенная просрочка снижает коэффициент на 35 п. п.'
+    : overview.debt ? 'Когда вы гасите рассрочки, долг уменьшается и лимит растёт.' : ''
   return <div className="chain">
+    <p className="chain-formula">Лимит = min(100 000 ₽; ((доход − расходы) × 0,5 − долг) × дисциплина)</p>
     <ol className="chain-steps">
       {steps.map((step) => <li key={step.label} className={step.tone ?? ''}>
         <span className="chain-value">{step.op && <span className="chain-op" aria-hidden="true">{step.op}</span>}{step.value}</span>
@@ -63,7 +72,7 @@ export function LimitChain({ overview }: { overview: Overview }) {
     <div className={`chain-result ${overdue ? 'blocked' : ''}`}>
       <span>{overdue ? 'Лимит закрыт, пока есть просрочка' : 'Доступно для оплаты частями'}</span>
       <strong>{money(overview.limit)}</strong>
-      {!overdue && free > 0 && <small>{paid_late_count > 0 ? 'Погашенные просрочки уменьшают коэффициент платёжной дисциплины.' : 'При расчёте лимита учитывается остаток долга.'}</small>}
+      {note && <small>{note}</small>}
     </div>
   </div>
 }

@@ -288,6 +288,7 @@ a.cart-button:hover { background: var(--pine-2); }
 
 /* Limit chain: explainability made visible */
 .chain { display: flex; flex-direction: column; gap: 14px; }
+.chain-formula { margin: 0; font-size: 14px; color: var(--moss); overflow-wrap: anywhere; }
 .chain-steps { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .chain-steps li { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: var(--r-md); background: var(--field); min-width: 120px; flex: 1; }
 .chain-steps li.warn { background: #FFF4DC; }
