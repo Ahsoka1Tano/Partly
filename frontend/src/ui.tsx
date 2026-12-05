@@ -71,6 +71,7 @@ export function LimitChain({ overview }: { overview: Overview }) {
   </div>
 }
 
+/** The Partly logo: the P mark with "artly" tucked under its bowl (vector, public/partly-logo.svg). */
 export function Logo() {
-  return <span className="logo-mark" aria-hidden="true"><i /><i /><i /><i /></span>
+  return <img className="logo-image" src="/partly-logo.svg" alt="Partly" width="2270" height="1015" />
 }

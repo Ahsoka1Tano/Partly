@@ -57,18 +57,10 @@ small { font-size: 13px; }
 
 .wrapper { width: min(1240px, calc(100% - 48px)); margin-inline: auto; }
 
-/* Logo: four parts of one square — the product in a glyph. */
+/* Logo: vector P mark with "artly", see public/partly-logo.svg. */
 .logo { display: inline-flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 700; font-size: 26px; letter-spacing: -.04em; color: var(--pine); }
-.logo-mark { display: grid; grid-template-columns: repeat(2, 9px); gap: 3px; }
-.logo-mark i { width: 9px; height: 9px; border-radius: 2px; background: var(--leaf); }
-.logo-mark i:nth-child(2) { background: var(--mint); }
-.logo-mark i:nth-child(3), .logo-mark i:nth-child(4) { background: var(--mint-soft); }
-.logo.small { font-size: 19px; gap: 8px; }
-.logo.small .logo-mark { grid-template-columns: repeat(2, 7px); gap: 2px; }
-.logo.small .logo-mark i { width: 7px; height: 7px; }
-.logo.light { color: var(--field); }
-.logo.light .logo-mark i:nth-child(3), .logo.light .logo-mark i:nth-child(4) { background: var(--pine-2); }
-.logo em { font-style: normal; font-family: var(--text); font-weight: 500; font-size: 14px; letter-spacing: 0; color: var(--mint); margin-left: 2px; }
+.logo-image { display: block; height: 42px; width: auto; }
+.logo.small .logo-image { height: 32px; }
 
 /* Header */
 .top { position: sticky; top: 0; z-index: 20; background: var(--paper); border-bottom: 1px solid var(--line); }

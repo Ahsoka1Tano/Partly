@@ -323,7 +323,7 @@ export function App() {
 
   return <>
     <header className="top"><div className="wrapper top-inner">
-      <a className="logo" href="#home" aria-label="Partly, главная"><Logo />Partly</a>
+      <a className="logo" href="#home" aria-label="Partly, главная"><Logo /></a>
       <form className="search" role="search" onSubmit={(event) => { event.preventDefault(); setCategory(''); go('catalog') }}>
         <Search size={19} /><input type="search" aria-label="Поиск товаров" placeholder="Наушники, ноутбук, рюкзак" value={search} onChange={(event) => { setSearch(event.target.value); if (page !== 'catalog' && event.target.value) go('catalog') }} />
       </form>
@@ -583,7 +583,7 @@ export function App() {
     </main>
 
     <footer className="footer"><div className="wrapper footer-inner">
-      <span className="logo small"><Logo />Partly</span>
+      <span className="logo small"><Logo /></span>
       <p>Учебный сервис команды «6 Колец» по кейсу Сбера. Все деньги и покупки виртуальные.</p>
       <a className="link" href="#analytics">Как считается лимит</a>
     </div></footer>

@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect x="1" y="1" width="13" height="13" rx="3" fill="#3FB12B"/>
-  <rect x="18" y="1" width="13" height="13" rx="3" fill="#2BCFAA"/>
-  <rect x="1" y="18" width="13" height="13" rx="3" fill="#CDF3E8"/>
-  <rect x="18" y="18" width="13" height="13" rx="3" fill="#CDF3E8"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 37 996 996" role="img" aria-label="Partly"><title>Partly</title><path fill="#407837" d="M308 67H682C742 67 782 128 781 205C780 262 742 318 690 356C702 318 696 248 606 223H100Z"/><path fill="#B9D4B5" d="M728 74C822 96 896 192 895 302C894 380 868 440 818 476L612 622H352L682 386C746 338 790 282 789 205C788 148 766 104 728 74Z"/><path fill="#B9D4B5" d="M196 352H520L95 655V425Z"/><path fill="#407837" d="M92 667L261 548L257 905L91 1003Z"/></svg>
