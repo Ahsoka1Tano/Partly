@@ -25,7 +25,8 @@ export function Ribbon({ parts, size = 'md', animate = false, label }: { parts: 
       aria-label={`Платёж ${index + 1}: ${money(part.amount)}${part.due ? ', ' + shortDay(part.due) : ''}${part.status in statusLabels ? ', ' + statusLabels[part.status as Payment['status']].toLowerCase() : ''}`}>
       <i className="part-bar" />
       {size !== 'sm' && <span className="part-text">
-        <b>{money(part.amount)}</b>
+        {/* A normal space before ₽ lets narrow screens move the sign to the next line. */}
+        <b>{money(part.amount).replace(/\s₽$/, ' ₽')}</b>
         <small>{part.caption ?? (part.due ? shortDay(part.due) : `Часть ${index + 1}`)}</small>
       </span>}
     </li>)}
@@ -70,6 +71,7 @@ export function LimitChain({ overview }: { overview: Overview }) {
   </div>
 }
 
+/** The Partly logo: the P mark with "artly" tucked under its bowl (vector, public/partly-logo.svg). */
 export function Logo() {
-  return <span className="logo-mark" aria-hidden="true"><i /><i /><i /><i /></span>
+  return <img className="logo-image" src="/partly-logo.svg" alt="Partly" width="2270" height="1015" />
 }

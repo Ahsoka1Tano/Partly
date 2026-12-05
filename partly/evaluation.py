@@ -1,6 +1,7 @@
 import csv
 from pathlib import Path
 
+from .agents import KEEP, check_sentence, decision_sentence, limit_sentence
 from .risk import DEFAULT_RULES, Profile, assess
 
 
@@ -26,8 +27,10 @@ def reference_cases():
 
 
 def evaluation():
+    """Decisions against the reference answers, and whether every explanation
+    passes the same check that GigaChat answers must pass."""
     cases = list(reference_cases())
-    correct = 0
+    correct = explained = 0
     for _, profile, price, limit, reason in cases:
         result = assess(profile, price, DEFAULT_RULES)
         correct += (result.limit, result.reason, result.approved) == (
@@ -35,4 +38,10 @@ def evaluation():
             reason,
             reason == "approved",
         )
-    return {"correct": correct, "total": len(cases)}
+        decision = decision_sentence(profile, price, result)
+        limit_text = limit_sentence(profile, DEFAULT_RULES, result.limit)
+        explained += (
+            check_sentence(decision, decision, KEEP[result.reason]) is None
+            and check_sentence(limit_text, limit_text) is None
+        )
+    return {"correct": correct, "explained": explained, "total": len(cases)}

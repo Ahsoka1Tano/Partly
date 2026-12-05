@@ -1,11 +1,17 @@
-import { ArrowLeft, CircleAlert, CircleCheck, FastForward, RefreshCw } from 'lucide-react'
+import { CircleAlert, CircleCheck, FastForward, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Item, type Ledger, type Payment, type User } from './api'
-import { Logo } from './ui'
+
+const fallbackLabels: Record<string, string> = {
+  error: 'ошибка связи', numbers: 'изменены суммы', not_one_sentence: 'больше одного предложения', jargon: 'термины', length: 'длина', currency: 'убран знак ₽', meaning: 'потерян смысл',
+}
+const plural = (count: number) => count % 10 === 1 && count % 100 !== 11 ? 'оценка' : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'оценки' : 'оценок'
 
 type AdminData = {
   today: string; users: User[]; active: number; overdue: number
-  evaluation: { correct: number; total: number }
+  evaluation: { correct: number; explained: number; total: number }
+  ratings: { count: number; average: number | null; distribution: number[] }
+  agents: { sources: Record<string, number>; fallbacks: Record<string, number> }
   active_orders: { id: number; user_id: number; items: Item[]; debt: number }[]
   overdue_payments: (Payment & { user_id: number })[]
   quotes: (Decision & { id: number; user_id: number; day: string })[]
@@ -13,7 +19,7 @@ type AdminData = {
   ledger: (Ledger & { user_id: number })[]
 }
 
-export function Admin({ back }: { back: () => void }) {
+export function Admin({ user, changed }: { user: User; changed: () => void }) {
   const [data, setData] = useState<AdminData | null>(null)
   const [target, setTarget] = useState(0)
   const [amount, setAmount] = useState('10000')
@@ -39,6 +45,7 @@ export function Admin({ back }: { back: () => void }) {
         await api(path, 'POST', payload, operation.current.key)
         operation.current = null
         setSuccess(done)
+        changed()
       }
       await load()
     } catch (problem) {
@@ -47,7 +54,8 @@ export function Admin({ back }: { back: () => void }) {
     } finally { locked.current = false; setPending(false) }
   }
 
-  const demos = data?.users.filter((user) => user.is_demo) ?? []
+  // The admin manages every demo profile; any other user manages only their own wallet.
+  const demos = data?.users.filter((profile) => user.is_admin ? profile.is_demo : profile.id === user.id) ?? []
   const userId = target || demos[0]?.id
   const amountInKopecks = Math.round(Number(amount) * 100)
   const validAmount = amountInKopecks > 0 && amountInKopecks <= 100_000_000
@@ -55,14 +63,12 @@ export function Admin({ back }: { back: () => void }) {
   const approved = data?.quotes.filter((quote) => quote.approved).length ?? 0
   const share = data && data.evaluation.total ? Math.round(data.evaluation.correct / data.evaluation.total * 100) : 0
 
-  return <div className="admin">
-    <header className="admin-top"><div className="wrapper admin-top-inner">
-      <button className="link light" onClick={back}><ArrowLeft size={17} />Вернуться в Partly</button>
-      <span className="logo small light"><Logo />Partly<em>пульт</em></span>
-      <button className="button ghost-light small" onClick={() => void execute()} disabled={pending}><RefreshCw size={16} />Обновить</button>
-    </div></header>
+  const chosen = demos.find((profile) => profile.id === userId)
 
-    <main className="wrapper main">
+  return <div className="admin">
+    <div className="page-heading"><h1>Панель управления</h1>
+      <button className="button ghost small" onClick={() => void execute()} disabled={pending}><RefreshCw size={16} />Обновить</button>
+    </div>
       {error && <p className="error" role="alert"><CircleAlert size={18} />{error}</p>}
       {success && <p className="toast" role="status"><CircleCheck size={18} />{success}</p>}
       {!data && !error && <p className="muted loading" role="status">Загружаем данные…</p>}
@@ -71,7 +77,7 @@ export function Admin({ back }: { back: () => void }) {
           <div>
             <span className="clock-label">Виртуальная дата</span>
             <strong className="clock-date">{day(data.today)}</strong>
-            <p>Переход на неделю вперёд проводит автоплатежи, отмечает просрочки и отправляет напоминания.</p>
+            <p>Переход на неделю вперёд проводит автоплатежи, отмечает просрочки и отправляет напоминания. Время общее для всех пользователей Partly.</p>
           </div>
           <button className="button primary large" onClick={() => void execute('/admin/advance', undefined, 'Неделя прошла')} disabled={pending}><FastForward size={19} />Следующая неделя</button>
           <dl className="clock-stats">
@@ -89,10 +95,11 @@ export function Admin({ back }: { back: () => void }) {
               {Array.from({ length: data.evaluation.total }, (_, index) => <i key={index} className={index < data.evaluation.correct ? 'ok' : 'miss'} />)}
             </div>
             <p className="muted fine">Учебные заявки из partly/reference_cases.csv, цель кейса не ниже 90%.</p>
+            <p className="eval-line"><strong>{data.evaluation.explained} из {data.evaluation.total}</strong> объяснений решения и лимита прошли проверку: одно предложение, точные суммы, без терминов.</p>
           </section>
 
           <section className="card">
-            <h2>Демо-профиль</h2>
+            <h2>{user.is_admin ? 'Демо-профиль' : 'Мой баланс'}</h2>
             {demos.length ? <div className="form">
               <label>Профиль<select value={userId} onChange={(event) => setTarget(Number(event.target.value))}>
                 {demos.map((user) => <option value={user.id} key={user.id}>{user.name}, №{user.id}</option>)}</select></label>
@@ -101,9 +108,29 @@ export function Admin({ back }: { back: () => void }) {
                 <button className="button ghost" disabled={pending || !validAmount} onClick={() => void execute(eventPath, { kind: 'income', amount: amountInKopecks }, 'Доход начислен')}>Начислить доход</button>
                 <button className="button ghost" disabled={pending || !validAmount} onClick={() => void execute(eventPath, { kind: 'expense', amount: amountInKopecks }, 'Расход списан')}>Списать расход</button>
                 <button className="button ghost" disabled={pending} onClick={() => void execute(eventPath, { kind: 'drain' }, 'Баланс обнулён')}>Обнулить баланс</button>
-                <button className="button danger-ghost" disabled={pending} onClick={() => { if (window.confirm('Очистить покупки и операции этого демо-профиля?')) void execute(eventPath, { kind: 'reset' }, 'Профиль сброшен') }}>Сбросить профиль</button>
+                {chosen?.is_demo && <button className="button danger-ghost" disabled={pending} onClick={() => { if (window.confirm('Очистить покупки и операции этого демо-профиля?')) void execute(eventPath, { kind: 'reset' }, 'Профиль сброшен') }}>Сбросить профиль</button>}
               </div>
             </div> : <p className="muted">Демо-профилей пока нет. Откройте Partly в другом окне браузера и войдите в демо.</p>}
+          </section>
+        </div>
+
+        <div className="duo section">
+          <section className="card">
+            <h2>Понятность объяснений</h2>
+            {data.ratings.count ? <>
+              <p className="eval-score"><strong>{data.ratings.average?.toLocaleString('ru-RU')} из 5</strong><span>средняя оценка, {data.ratings.count} {plural(data.ratings.count)}</span></p>
+              <div className="score-bars" role="img" aria-label={`Распределение оценок от 1 до 5: ${data.ratings.distribution.join(', ')}`}>
+                {data.ratings.distribution.map((count, index) => <div key={index}><i style={{ height: `${Math.max(4, count / Math.max(...data.ratings.distribution) * 100)}%` }} /><span>{count}</span><small>{index + 1}</small></div>)}
+              </div>
+            </> : <p className="muted">Оценок пока нет. Пользователь ставит оценку от 1 до 5 в окне решения.</p>}
+          </section>
+          <section className="card">
+            <h2>Работа ИИ-агентов</h2>
+            <dl className="agent-stats">
+              <div><dt>Ответы GigaChat</dt><dd>{data.agents.sources.gigachat ?? 0}</dd></div>
+              <div><dt>Шаблонный режим</dt><dd>{data.agents.sources.template ?? 0}</dd></div>
+            </dl>
+            <p className="muted fine">По последним 100 решениям и 100 напоминаниям.{Object.keys(data.agents.fallbacks).length ? ' Отклонённые ответы GigaChat: ' + Object.entries(data.agents.fallbacks).map(([reason, count]) => `${fallbackLabels[reason] ?? reason} — ${count}`).join(', ') + '.' : ' Отклонённых ответов GigaChat нет.'}</p>
           </section>
         </div>
 
@@ -136,8 +163,8 @@ export function Admin({ back }: { back: () => void }) {
             {!data.notices.length && <p className="muted">Напоминаний пока нет.</p>}
           </section>
           <section className="card"><h2>Пользователи</h2>
-            {data.users.map((user) => <div className="log-row" key={user.id}><span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
-              <div><strong>{user.name}, №{user.id}</strong><small className="muted">{user.is_admin ? 'Администратор' : user.is_demo ? 'Демо-профиль' : user.email}</small></div></div>)}
+            {data.users.map((profile) => <div className="log-row" key={profile.id}><span className="avatar">{profile.name.slice(0, 1).toUpperCase()}</span>
+              <div><strong>{profile.name}, №{profile.id}</strong><small className="muted">{profile.is_admin ? 'Администратор' : profile.is_demo ? 'Демо-профиль' : profile.email}</small></div></div>)}
           </section>
           <section className="card span-2"><h2>Финансовые операции</h2>
             <div className="ledger">{data.ledger.map((entry) => <div className="ledger-row" key={entry.id}>
@@ -148,6 +175,5 @@ export function Admin({ back }: { back: () => void }) {
           </section>
         </div>
       </>}
-    </main>
   </div>
 }

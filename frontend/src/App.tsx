@@ -1,7 +1,7 @@
 import {
   ArrowLeft, Backpack, Bell, Bot, CalendarClock, ChartNoAxesColumn, ChevronRight, CircleAlert, CircleCheck,
   Grid2X2, Headphones, Heart, House, Keyboard, Laptop, Layers, LogOut, NotebookPen, Package, Plus, Search,
-  Send, Shirt, ShieldCheck, ShoppingBag, Smartphone, Speaker, UserRound, Wallet, CreditCard,
+  Send, Shirt, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Speaker, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
@@ -78,6 +78,7 @@ export function App() {
   const [modal, setModal] = useState<'account' | 'topup' | 'checkout' | null>(null)
   const [basket, setBasket] = useState<Product[]>([])
   const [decision, setDecision] = useState<Decision | null>(null)
+  const [rating, setRating] = useState(0)
   const [pending, setPending] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -173,11 +174,18 @@ export function App() {
   }
 
   function checkout(items: Product[]) {
-    requireUser(() => { setError(''); setBasket(items); setDecision(null); setModal('checkout') })
+    requireUser(() => { setError(''); setBasket(items); setDecision(null); setRating(0); setModal('checkout') })
   }
 
   function quote() {
     return run(async () => setDecision(await api<Decision>('/quote', 'POST', { product_ids: basket.map((p) => p.id) })))
+  }
+
+  function rate(score: number) {
+    if (!decision?.id) return
+    const id = decision.id
+    setRating(score)
+    void api(`/quotes/${id}/rating`, 'POST', { score }).catch(() => setRating(0))
   }
 
   function purchase(method: 'wallet' | 'bnpl') {
@@ -256,9 +264,9 @@ export function App() {
         </button>
         <a className="product-name" href={'#product/' + product.id}>{product.name}</a>
         <p className="product-category">{product.category}</p>
-        <button className={`cart-button ${inCart ? 'selected' : ''}`} aria-pressed={inCart} disabled={pending} onClick={() => void toggle('cart', product)}>
-          <ShoppingBag size={17} />{inCart ? 'В корзине' : 'В корзину'}
-        </button>
+        {/* Once the product is in the cart, the button leads to the cart instead of adding it again. */}
+        {inCart ? <a className="cart-button selected" href="#cart"><ShoppingBag size={17} />В корзину</a>
+          : <button className="cart-button" disabled={pending} onClick={() => void toggle('cart', product)}><Plus size={17} />Добавить</button>}
       </div>
     </article>
   }
@@ -313,16 +321,16 @@ export function App() {
     return <div className="empty"><Icon size={30} strokeWidth={1.6} /><p>{text}</p>{action && <button className="button primary" onClick={action.onClick}>{action.label}</button>}</div>
   }
 
-  if (page === 'admin' && user?.is_admin) return <Admin back={() => go('home')} />
   return <>
     <header className="top"><div className="wrapper top-inner">
-      <a className="logo" href="#home" aria-label="Partly, главная"><Logo />Partly</a>
+      <a className="logo" href="#home" aria-label="Partly, главная"><Logo /></a>
       <form className="search" role="search" onSubmit={(event) => { event.preventDefault(); setCategory(''); go('catalog') }}>
         <Search size={19} /><input type="search" aria-label="Поиск товаров" placeholder="Наушники, ноутбук, рюкзак" value={search} onChange={(event) => { setSearch(event.target.value); if (page !== 'catalog' && event.target.value) go('catalog') }} />
       </form>
       <div className="top-actions">
         <a className="icon" href="#favorite" aria-label="Избранное"><Heart size={21} /></a>
         <a className="icon counted" href="#cart" aria-label={`Корзина, товаров: ${cart.length}`}><ShoppingBag size={21} />{cart.length > 0 && <span>{cart.length}</span>}</a>
+        <a className="icon" href="#admin" aria-label="Панель управления" aria-current={page === 'admin' ? 'page' : undefined}><SlidersHorizontal size={21} /></a>
         <a className="icon counted" href="#notices" aria-label={`Уведомления, непрочитанных: ${unread}`}><Bell size={21} />{unread > 0 && <span>{unread}</span>}</a>
         {user ? <a className="avatar" href="#settings" aria-label="Профиль">{user.name.slice(0, 1).toUpperCase()}</a>
           : <button className="button dark small" onClick={() => setModal('account')}>Войти</button>}
@@ -446,7 +454,9 @@ export function App() {
             </div>
             <div className="detail-actions">
               <button className="button primary large" onClick={() => checkout([selectedProduct])}>Купить</button>
-              <button className="button ghost large" disabled={pending} onClick={() => void toggle('cart', selectedProduct)}>{cart.some((p) => p.id === selectedProduct.id) ? 'Убрать из корзины' : 'В корзину'}</button>
+              {cart.some((p) => p.id === selectedProduct.id)
+                ? <a className="button ghost large" href="#cart">В корзину</a>
+                : <button className="button ghost large" disabled={pending} onClick={() => void toggle('cart', selectedProduct)}>Добавить в корзину</button>}
               <button className={`icon favorite-inline ${selections.favorite.includes(selectedProduct.id) ? 'selected' : ''}`} aria-pressed={selections.favorite.includes(selectedProduct.id)} aria-label="В избранное" disabled={pending} onClick={() => void toggle('favorite', selectedProduct)}><Heart size={20} /></button>
             </div>
             <p className="muted fine">Перед оформлением Partly проверит лимит и объяснит решение.</p>
@@ -555,7 +565,7 @@ export function App() {
             </div>
           </section>}
           <section className="card row-actions">
-            {user.is_admin && <a className="button dark" href="#admin">Панель управления</a>}
+            <a className="button dark" href="#admin">Панель управления</a>
             <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
               await api('/auth/logout', 'POST'); setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
             })}><LogOut size={17} />Выйти</button>
@@ -563,13 +573,17 @@ export function App() {
         </div>}
       </>}
 
-      {page === 'admin' && !loading && emptyState(ShieldCheck, 'Панель управления доступна только администратору.', user ? undefined : { label: 'Войти', onClick: () => setModal('account') })}
+      {page === 'admin' && user && <Admin user={user} changed={() => void refresh().catch(() => undefined)} />}
+      {page === 'admin' && !user && !loading && <>
+        <div className="page-heading"><h1>Панель управления</h1></div>
+        {emptyState(SlidersHorizontal, 'Войдите, чтобы управлять временем и балансом.', { label: 'Войти', onClick: () => setModal('account') })}
+      </>}
       {!loading && ((page.startsWith('product/') && !selectedProduct) || (!heading && !selectedProduct && !['home', 'admin'].includes(page))) &&
         emptyState(Search, 'Такой страницы нет.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}
     </main>
 
     <footer className="footer"><div className="wrapper footer-inner">
-      <span className="logo small"><Logo />Partly</span>
+      <span className="logo small"><Logo /></span>
       <p>Учебный сервис команды «6 Колец» по кейсу Сбера. Все деньги и покупки виртуальные.</p>
       <a className="link" href="#analytics">Как считается лимит</a>
     </div></footer>
@@ -611,6 +625,13 @@ export function App() {
               <div className="meter-track"><i className={decision.total - (decision.amounts[0] ?? 0) > decision.limit ? 'over' : ''} style={{ width: `${Math.min(100, decision.limit ? (decision.total - (decision.amounts[0] ?? 0)) / decision.limit * 100 : 100)}%` }} /></div>
               <div className="meter-legend"><span>В рассрочку {money(decision.total - (decision.amounts[0] ?? 0))}</span><span>Лимит {money(decision.limit)}</span></div>
             </div>
+            {decision.limit_text && <p className="verdict-limit">{decision.limit_text}</p>}
+            {decision.id && <div className="clarity" role="group" aria-label="Насколько понятно объяснение">
+              <span>{rating ? 'Спасибо, оценка учтена' : 'Насколько понятно объяснение?'}</span>
+              <div className="clarity-scale">{[1, 2, 3, 4, 5].map((score) => <button key={score} type="button" aria-pressed={rating === score}
+                className={rating === score ? 'active' : ''} onClick={() => rate(score)}>{score}</button>)}</div>
+              <small className="muted">1 — непонятно, 5 — всё ясно</small>
+            </div>}
             {decision.approved && <>
               <Ribbon size="md" parts={decision.amounts.map((amount, index) => ({ amount, due: addDays(today, index * 7), status: index === 0 ? 'paid' : 'draft', caption: partCaption(index) }))} />
               <button className="button primary block large" disabled={pending} onClick={() => void purchase('bnpl')}>Оформить частями, сегодня {money(decision.amounts[0] ?? 0)}</button>

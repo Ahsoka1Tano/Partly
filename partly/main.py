@@ -40,6 +40,7 @@ from .models import (
     Order,
     Product,
     Quote,
+    Rating,
     Selection,
     TelegramLink,
     User,
@@ -85,6 +86,10 @@ class TopUp(BaseModel):
     amount: Amount
 
 
+class Score(BaseModel):
+    score: int = Field(ge=1, le=5, strict=True)
+
+
 class SimulationEvent(BaseModel):
     kind: Literal["income", "expense", "drain", "reset"]
     amount: Amount | None = None
@@ -105,6 +110,29 @@ def user_row(user):
         "is_demo": user.is_demo,
         "telegram_linked": bool(user.telegram_chat),
     }
+
+
+def ratings_summary(db):
+    scores = list(db.scalars(select(Rating.score)))
+    return {
+        "count": len(scores),
+        "average": round(sum(scores) / len(scores), 2) if scores else None,
+        "distribution": [scores.count(value) for value in range(1, 6)],
+    }
+
+
+def agent_summary(quotes, notices):
+    """Where recent explanations came from and why GigaChat answers were rejected."""
+    sources = {"gigachat": 0, "template": 0}
+    fallbacks = {}
+    for quote in quotes:
+        sources[quote.decision.get("mode", "template")] += 1
+        reason = quote.decision.get("fallback")
+        if reason and reason != "disabled":
+            fallbacks[reason] = fallbacks.get(reason, 0) + 1
+    for notice in notices:
+        sources[notice.mode] += 1
+    return {"sources": sources, "fallbacks": fallbacks}
 
 
 def create_app(url=None):
@@ -331,13 +359,38 @@ def create_app(url=None):
         result = {
             **agent["decision"],
             "text": agent["text"],
+            "limit_text": agent["limit_text"],
             "mode": agent["mode"],
+            "fallback": agent["fallback"],
             "items": items,
             "total": total,
         }
         with transaction(engine, write=True) as db:
-            db.add(Quote(user_id=user_id, day=day, decision=result))
-        return result
+            row = Quote(user_id=user_id, day=day, decision=result)
+            db.add(row)
+            db.flush()
+            return {**result, "id": row.id}
+
+    @app.post("/api/quotes/{quote_id}/rating")
+    def rate(quote_id: int, data: Score, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            quote = db.get(Quote, quote_id)
+            if not quote or quote.user_id != user.id:
+                raise HTTPException(404, "Решение не найдено")
+            row = db.get(Rating, quote_id)
+            if row:
+                row.score = data.score
+            else:
+                db.add(
+                    Rating(
+                        quote_id=quote_id,
+                        user_id=user.id,
+                        score=data.score,
+                        day=today(db),
+                    )
+                )
+            return {"score": data.score}
 
     @app.post("/api/checkout")
     def buy(data: Checkout, key: Key, token: Token = None):
@@ -418,18 +471,28 @@ def create_app(url=None):
     @app.get("/api/admin")
     def admin_dashboard(token: Token = None):
         with transaction(engine) as db:
-            current_user(db, token, admin=True)
+            viewer = current_user(db, token)
+
+            def own(query, column):
+                """Every signed-in user opens the panel; only the admin sees everyone."""
+                return query if viewer.is_admin else query.where(column == viewer.id)
+
             quotes = list(
-                db.scalars(select(Quote).order_by(Quote.id.desc()).limit(100))
+                db.scalars(
+                    own(select(Quote), Quote.user_id).order_by(Quote.id.desc()).limit(100)
+                )
             )
             notices = list(
-                db.scalars(select(Notice).order_by(Notice.id.desc()).limit(100))
+                db.scalars(
+                    own(select(Notice), Notice.user_id).order_by(Notice.id.desc()).limit(100)
+                )
             )
-            open_payments = (
-                select(Installment, Order).join(Order).where(Installment.paid.is_(None))
+            open_payments = own(
+                select(Installment, Order).join(Order).where(Installment.paid.is_(None)),
+                Order.user_id,
             )
             active_orders = db.execute(
-                select(Order, func.sum(Installment.amount))
+                own(select(Order, func.sum(Installment.amount)), Order.user_id)
                 .join(Installment)
                 .where(Installment.paid.is_(None))
                 .group_by(Order.id)
@@ -440,9 +503,11 @@ def create_app(url=None):
                 "today": today(db),
                 "users": [
                     user_row(u)
-                    for u in db.scalars(select(User).order_by(User.id.desc()))
+                    for u in db.scalars(own(select(User), User.id).order_by(User.id.desc()))
                 ],
                 "evaluation": evaluation(),
+                "ratings": ratings_summary(db),
+                "agents": agent_summary(quotes, notices),
                 "quotes": [
                     {"id": q.id, "user_id": q.user_id, "day": q.day, **q.decision}
                     for q in quotes
@@ -458,12 +523,13 @@ def create_app(url=None):
                     for n in notices
                 ],
                 "active": db.scalar(
-                    select(func.count(func.distinct(Installment.order_id))).where(
-                        Installment.paid.is_(None)
-                    )
+                    own(
+                        select(func.count(func.distinct(Installment.order_id))).join(Order),
+                        Order.user_id,
+                    ).where(Installment.paid.is_(None))
                 ),
                 "overdue": db.scalar(
-                    select(func.count(Installment.id)).where(
+                    own(select(func.count(Installment.id)).join(Order), Order.user_id).where(
                         Installment.paid.is_(None), Installment.failed_on.is_not(None)
                     )
                 ),
@@ -493,7 +559,7 @@ def create_app(url=None):
                         "day": row.day,
                     }
                     for row in db.scalars(
-                        select(Ledger).order_by(Ledger.id.desc()).limit(100)
+                        own(select(Ledger), Ledger.user_id).order_by(Ledger.id.desc()).limit(100)
                     )
                 ],
             }
@@ -501,17 +567,20 @@ def create_app(url=None):
     @app.post("/api/admin/advance")
     def advance_week(key: Key, tasks: BackgroundTasks, token: Token = None):
         with transaction(engine, write=True) as db:
-            admin = current_user(db, token, admin=True)
-            result = idempotent(db, admin.id, key, ["advance"], lambda: advance(db))
+            # Any signed-in user may move the shared virtual clock: it is a study demo.
+            viewer = current_user(db, token)
+            result = idempotent(db, viewer.id, key, ["advance"], lambda: advance(db))
             tasks.add_task(enrich_notices, engine, result["notices"])
             return {"today": result["today"]}
 
     @app.post("/api/admin/users/{user_id}/event")
     def simulate(user_id: int, data: SimulationEvent, key: Key, token: Token = None):
         with transaction(engine, write=True) as db:
-            admin = current_user(db, token, admin=True)
+            admin = current_user(db, token)
             user = db.get(User, user_id)
-            if not user or not user.is_demo:
+            # The admin manages demo profiles; everyone else only their own wallet.
+            allowed = user and (user.is_demo if admin.is_admin else user.id == admin.id)
+            if not allowed or (data.kind == "reset" and not user.is_demo):
                 raise HTTPException(404, "Демонстрационный профиль не найден")
 
             def execute():
