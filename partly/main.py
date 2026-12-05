@@ -302,7 +302,7 @@ def create_app(url=None):
     @app.get("/api/overview")
     def dashboard(token: Token = None):
         with transaction(engine) as db:
-            return overview(db, current_user(db, token), rules)
+            return overview(db, current_user(db, token))
 
     @app.post("/api/wallet/top-up")
     def topup(data: TopUp, key: Key, token: Token = None):

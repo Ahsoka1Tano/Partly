@@ -5,7 +5,7 @@ from partly.risk import Profile, assess
 
 
 def test_quote_reserves_only_the_financed_amount_and_preserves_every_kopeck():
-    decision = assess(Profile(4_000_000, 3_000_000, 1_000_000, 500_000), 2_000_001)
+    decision = assess(Profile(7_000_001, 3_000_000, 1_000_000, 500_000), 2_000_001)
     assert decision.approved
     assert decision.limit == 1_500_000
     assert decision.amounts == (500_001, 500_000, 500_000, 500_000)

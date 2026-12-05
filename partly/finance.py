@@ -51,7 +51,7 @@ def profile(db, user_id, installments=None):
         wallet.balance,
         sum(p.amount for p in installments if not p.paid),
         any(p.failed_on and not p.paid for p in installments),
-        any(p.failed_on and p.paid and p.paid > p.due for p in installments),
+        sum(1 for p in installments if p.failed_on and p.paid and p.paid > p.due),
     )
 
 
@@ -124,7 +124,7 @@ def checkout(db, user_id, product_ids, method, rules):
             **asdict(decision),
             "amounts": list(decision.amounts),
             "text": decision_sentence(snapshot, total, decision),
-            "limit_text": limit_sentence(snapshot, rules, decision.limit),
+            "limit_text": limit_sentence(snapshot, decision.limit),
             "mode": "template",
             "items": items,
             "total": total,
@@ -185,7 +185,7 @@ def payment_row(p):
     }
 
 
-def overview(db, user, rules):
+def overview(db, user):
     installments = payments(db, user.id)
     snapshot = profile(db, user.id, installments)
     orders = list(
@@ -227,8 +227,12 @@ def overview(db, user, rules):
             allocated = total_allocated
     return {
         "today": today(db),
-        "profile": asdict(snapshot),
-        "limit": available_limit(snapshot, rules),
+        "profile": {
+            **asdict(snapshot),
+            "paid_late": snapshot.paid_late_count > 0,
+            "discipline_percent": snapshot.discipline_percent,
+        },
+        "limit": available_limit(snapshot),
         "active": len({row["order_id"] for row in open_rows}),
         "next_payment": next(iter(open_rows), None),
         "balance": snapshot.balance,

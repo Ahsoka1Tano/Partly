@@ -15,7 +15,7 @@ def reference_cases():
             profile = Profile(
                 *(int(row[key]) for key in ("income", "expenses", "balance", "debt")),
                 row["overdue"] == "1",
-                row["paid_late"] == "1",
+                int(row["paid_late_count"]),
             )
             yield (
                 row["id"],
@@ -39,7 +39,7 @@ def evaluation():
             reason == "approved",
         )
         decision = decision_sentence(profile, price, result)
-        limit_text = limit_sentence(profile, DEFAULT_RULES, result.limit)
+        limit_text = limit_sentence(profile, result.limit)
         explained += (
             check_sentence(decision, decision, KEEP[result.reason]) is None
             and check_sentence(limit_text, limit_text) is None

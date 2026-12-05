@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from httpx import ConnectError
 
 from partly import agents
-from partly.risk import Profile, Rules
+from partly.risk import Profile, Rules, available_limit
 
 
 def plain(text):
@@ -42,38 +42,41 @@ def test_template_explains_decision_and_limit_with_exact_numbers(monkeypatch):
     assert quote["mode"] == "template" and quote["fallback"] == "disabled"
     assert plain(quote["text"]) == (
         "Покупка одобрена: первый платёж 3 247,50 ₽ есть на балансе, "
-        "а остаток 9 742,50 ₽ укладывается в лимит 50 000 ₽."
+        "а остаток 9 742,50 ₽ укладывается в лимит 12 500 ₽."
     )
     assert plain(quote["limit_text"]) == (
-        "Лимит 50 000 ₽: свободный доход 25 000 ₽ в месяц × 2."
+        "Лимит 12 500 ₽ рассчитан из половины свободного месячного дохода 25 000 ₽."
     )
 
 
 def test_limit_sentence_names_every_adjustment():
     profile = Profile(
-        income=9_000_000, expenses=1_000_000, balance=0, debt=500_000, paid_late=True
+        income=9_000_000, expenses=1_000_000, balance=0, debt=500_000, paid_late_count=2
     )
-    rules = Rules()
-    text = agents.limit_sentence(profile, rules, 7_000_000)
+    text = agents.limit_sentence(profile, available_limit(profile))
     assert plain(text) == (
-        "Лимит 70 000 ₽: свободный доход 80 000 ₽ в месяц × 2, "
-        "но не больше 100 000 ₽, минус четверть за прошлую просрочку, "
-        "минус текущий долг 5 000 ₽."
+        "Лимит 10 500 ₽ рассчитан из половины свободного месячного дохода 80 000 ₽ "
+        "за вычетом долга 5 000 ₽ с коэффициентом 30% за погашенные просрочки (2)."
+    )
+    capped = Profile(income=35_000_000, expenses=5_000_000, balance=0)
+    assert plain(agents.limit_sentence(capped, available_limit(capped))).endswith(
+        "с учётом верхнего предела 100 000 ₽."
     )
     overdue = Profile(income=1, expenses=0, balance=0, overdue=True)
-    assert plain(agents.limit_sentence(overdue, rules, 0)) == (
+    assert plain(agents.limit_sentence(overdue, 0)) == (
         "Лимит 0 ₽, пока есть просроченный платёж."
     )
 
 
 def test_gigachat_rephrasing_is_shown_only_when_it_keeps_the_facts(monkeypatch):
-    profile = Profile(income=4_000_000, expenses=3_000_000, balance=123_456)
+    profile = Profile(income=5_000_000, expenses=3_000_000, balance=123_456)
     good = "Чтобы внести первый платёж 2 500 ₽, пополните баланс: сейчас на нём 1 234,56 ₽."
     requests = fake_gigachat(monkeypatch, [good])
     quote = agents.UNDERWRITER.invoke(
         {"profile": profile, "price": 1_000_000, "rules": Rules()}
     )
     assert quote["decision"]["reason"] == "balance"
+    assert quote["decision"]["limit"] == 1_000_000
     assert not quote["decision"]["approved"]
     assert quote["mode"] == "gigachat" and quote["fallback"] is None
     assert quote["text"] == good
@@ -84,7 +87,7 @@ def test_gigachat_rephrasing_is_shown_only_when_it_keeps_the_facts(monkeypatch):
 
 
 def test_rejected_rephrasings_fall_back_to_the_template(monkeypatch):
-    profile = Profile(income=4_000_000, expenses=3_000_000, balance=123_456)
+    profile = Profile(income=5_000_000, expenses=3_000_000, balance=123_456)
     reference = "Для первого платежа нужно 2 500 ₽, а на балансе сейчас 1 234,56 ₽."
     cases = {
         "numbers": "Нужно 3 000 ₽ на первый платёж, а у вас 1 234,56 ₽.",
@@ -134,11 +137,12 @@ def test_few_shot_examples_pass_their_own_checks():
         assert agents.check_sentence(answer, reference, agents.KEEP[key]) is None
 
 
-def test_limit_refusal_must_keep_what_exceeds_the_limit():
+def test_limit_refusal_must_keep_what_exceeds_the_limit(monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     profile = Profile(income=6_000_000, expenses=3_500_000, balance=2_500_000)
     quote = agents.UNDERWRITER.invoke({"profile": profile, "price": 7_499_000, "rules": Rules()})
     # A live GigaChat answer that read the remainder as the user's balance.
-    wrong = "У вас осталось 56 242,50 ₽, но это больше, чем ваш лимит в 50 000 ₽."
+    wrong = "У вас осталось 56 242,50 ₽, но это больше, чем ваш лимит в 12 500 ₽."
     assert agents.check_sentence(wrong, quote["reference"], quote["keep"]) == "meaning"
 
 
@@ -151,6 +155,13 @@ def test_agent_transport_failure_uses_visible_template(monkeypatch):
         yield
 
     monkeypatch.setattr(agents, "GigaChat", offline)
+    quote = agents.UNDERWRITER.invoke(
+        {"profile": Profile(4_000_000, 3_000_000, 123_456, overdue=True),
+         "price": 100_000, "rules": Rules()}
+    )
+    assert quote["decision"]["limit"] == 0
+    assert (quote["mode"], quote["fallback"]) == ("template", "error")
+    assert plain(quote["text"]) == "Лимит 0 ₽, пока есть просроченный платёж."
     reminder = agents.REMINDER.invoke(
         {
             "overdue": True,
