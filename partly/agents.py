@@ -21,7 +21,7 @@ from httpx import HTTPError
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
-from .risk import Decision, Profile, Rules, assess
+from .risk import MAXIMUM_LIMIT, Decision, Profile, Rules, assess
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +59,8 @@ EXAMPLES = (
         "Чтобы внести первый платёж 2 000 ₽, пополните баланс: сейчас на нём только 800 ₽.",
     ),
     (
-        "Оплата частями закрыта, пока не погашен просроченный платёж.",
-        "Оплата частями снова станет доступна, как только вы погасите просроченный платёж.",
+        "Лимит 0 ₽, пока есть просроченный платёж.",
+        "Пока есть просроченный платёж, ваш лимит составляет 0 ₽.",
     ),
     (
         "20 января спишем 1 250 ₽ за Click M2, а на балансе сейчас 300 ₽, пополните кошелёк заранее.",
@@ -72,7 +72,7 @@ KEEP = {
     "approved": (r"одобр", r"перв", r"оста[тнв]", r"лимит"),
     "limit": (r"оста[тнв]", r"перв", r"лимит"),
     "balance": (r"перв", r"баланс"),
-    "overdue": (r"просроч",),
+    "overdue": (r"просроч", r"лимит"),
     "upcoming": (r"спи[сш]|сним", r"баланс", r"оставьте|убедитесь|проверьте|проследите|держите"),
     "low_balance": (r"спи[сш]", r"пополн"),
     "overdue_notice": (r"просроч", r"пополн", r"«Платежи»"),
@@ -124,7 +124,7 @@ def decision_sentence(profile: Profile, price: int, decision: Decision) -> str:
     first = decision.amounts[0]
     rest = price - first
     if decision.reason == "overdue":
-        return "Оплата частями закрыта, пока не погашен просроченный платёж."
+        return "Лимит 0 ₽, пока есть просроченный платёж."
     if decision.reason == "limit":
         return (
             f"Остаток после первого платежа {rub(rest)} больше вашего "
@@ -141,26 +141,26 @@ def decision_sentence(profile: Profile, price: int, decision: Decision) -> str:
     )
 
 
-def limit_sentence(profile: Profile, rules: Rules, limit: int) -> str:
+def limit_sentence(profile: Profile, limit: int) -> str:
     """Why the limit is what it is, in one sentence."""
     if profile.overdue:
         return "Лимит 0 ₽, пока есть просроченный платёж."
     free = max(0, profile.income - profile.expenses)
-    parts = [f"Лимит {rub(limit)}: свободный доход {rub(free)} в месяц × 2"]
-    if 2 * free > rules.maximum_limit:
-        parts.append(f"но не больше {rub(rules.maximum_limit)}")
-    if profile.paid_late:
-        parts.append("минус четверть за прошлую просрочку")
+    text = f"Лимит {rub(limit)} рассчитан из половины свободного месячного дохода {rub(free)}"
     if profile.debt:
-        parts.append(f"минус текущий долг {rub(profile.debt)}")
-    return ", ".join(parts) + "."
+        text += f" за вычетом долга {rub(profile.debt)}"
+    if profile.paid_late_count:
+        text += f" с коэффициентом {profile.discipline_percent}% за погашенные просрочки ({profile.paid_late_count})"
+    if limit == MAXIMUM_LIMIT:
+        text += f" с учётом верхнего предела {rub(MAXIMUM_LIMIT)}"
+    return text + "."
 
 
 def reminder_sentence(kind: str, amount: int, due: date, product: str, balance: int) -> str:
     if kind == "overdue":
         return (
             f"Платёж {rub(amount)} за {product} просрочен с {human_day(due)}, "
-            "пополните кошелёк и погасите его в разделе «Платежи», чтобы вернуть лимит."
+            "пополните кошелёк и погасите его в разделе «Платежи», чтобы лимит пересчитался."
         )
     if kind == "low_balance":
         return (
@@ -245,7 +245,7 @@ def evaluate(state: AgentState):
         "reason": decision.reason,
         "reference": decision_sentence(state["profile"], state["price"], decision),
         "keep": KEEP[decision.reason],
-        "limit_text": limit_sentence(state["profile"], state["rules"], decision.limit),
+        "limit_text": limit_sentence(state["profile"], decision.limit),
     }
 
 

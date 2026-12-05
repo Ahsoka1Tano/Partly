@@ -42,20 +42,17 @@ export function Modal({ title, children, close, wide = false }: { title: string;
   </dialog>
 }
 
-/** Mirrors the deterministic rule in partly/risk.py for display; the number shown last always comes from the API. */
 export function LimitChain({ overview }: { overview: Overview }) {
-  const { income, expenses, overdue, paid_late } = overview.profile
+  const { income, expenses, overdue, paid_late_count, discipline_percent } = overview.profile
   const free = Math.max(0, income - expenses)
-  const base = 2 * free
-  const afterLate = paid_late ? Math.floor(base * 3 / 4) : base
   const steps: { label: string; value: string; tone?: string; op?: string }[] = [
     { label: 'Доход в месяц', value: money(income) },
     { label: 'Регулярные расходы', value: money(expenses), op: '−' },
     { label: 'Свободный доход', value: money(free), op: '=' },
-    { label: 'Запас на рассрочки', value: '× 2', op: '' },
+    { label: 'Половина свободного дохода', value: '× 0,5' },
   ]
-  if (paid_late) steps.push({ label: 'Была просрочка', value: '× 0,75', tone: 'warn' })
   if (overview.debt) steps.push({ label: 'Текущий долг', value: money(overview.debt), op: '−' })
+  if (paid_late_count > 0) steps.push({ label: `Погашенные просрочки · ${paid_late_count}`, value: `× ${discipline_percent}%`, tone: 'warn' })
   return <div className="chain">
     <ol className="chain-steps">
       {steps.map((step) => <li key={step.label} className={step.tone ?? ''}>
@@ -66,7 +63,7 @@ export function LimitChain({ overview }: { overview: Overview }) {
     <div className={`chain-result ${overdue ? 'blocked' : ''}`}>
       <span>{overdue ? 'Лимит закрыт, пока есть просрочка' : 'Доступно для оплаты частями'}</span>
       <strong>{money(overview.limit)}</strong>
-      {!overdue && afterLate > 0 && <small>{paid_late ? 'Лимит снижен на четверть из-за прошлой просрочки.' : 'Лимит растёт, когда вы гасите текущие рассрочки.'}</small>}
+      {!overdue && free > 0 && <small>{paid_late_count > 0 ? 'Погашенные просрочки уменьшают коэффициент платёжной дисциплины.' : 'При расчёте лимита учитывается остаток долга.'}</small>}
     </div>
   </div>
 }

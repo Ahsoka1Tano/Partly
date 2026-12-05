@@ -512,7 +512,7 @@ export function App() {
             if (!rows.length) return null
             return <section key={status} className={`card group-${status}`}>
               <h2>{status === 'overdue' ? 'Просрочено' : status === 'upcoming' ? 'По графику' : 'Оплачено'}</h2>
-              {status === 'overdue' && <p className="overdue-note">Пока платёж просрочен, оплата частями недоступна. Пополните баланс и оплатите его, чтобы вернуть лимит.</p>}
+              {status === 'overdue' && <p className="overdue-note">При активной просрочке лимит равен нулю. Пополните баланс и погасите платёж, чтобы лимит пересчитался.</p>}
               {rows.map((p) => paymentRow(p))}
             </section>
           })}

@@ -9,7 +9,7 @@ export type Decision = { id?: number; approved: boolean; limit: number; reason: 
 export type Selections = { cart: number[]; favorite: number[] }
 export type Overview = {
   today: string
-  profile: { income: number; expenses: number; balance: number; debt: number; overdue: boolean; paid_late: boolean }
+  profile: { income: number; expenses: number; balance: number; debt: number; overdue: boolean; paid_late: boolean; paid_late_count: number; discipline_percent: number }
   limit: number; active: number; next_payment: Payment | null; balance: number; debt: number
   payments: Payment[]; orders: Order[]; transactions: Ledger[]; notices: Notice[]
   months: { month: string; income: number; expenses: number }[]

@@ -25,6 +25,7 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
         basket = {"product_ids": [product["id"]]}
         quote = client.post("/api/quote", json=basket).json()
         assert quote["approved"]
+        assert quote["limit"] == 1_250_000
         assert quote["mode"] == "template"
         assert quote["amounts"] == [212250, 212250, 212250, 212250]
         key = str(uuid4())
@@ -41,7 +42,16 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
         overview = client.get("/api/overview").json()
         assert overview["balance"] == 2_287_750
         assert overview["debt"] == 636_750
-        assert overview["limit"] == 4_363_250
+        assert overview["limit"] == 613_250
+        quote = client.post("/api/quote", json=basket).json()
+        assert (quote["approved"], quote["limit"], quote["reason"]) == (
+            False,
+            613_250,
+            "limit",
+        )
+        rejection = action(client, "/api/checkout", {**basket, "method": "bnpl"}).json()
+        assert not rejection["approved"]
+        assert rejection["decision"]["limit"] == quote["limit"]
         assert len(overview["orders"]) == 1
         assert [p["status"] for p in overview["payments"]] == ["paid"] + [
             "upcoming"
@@ -113,6 +123,7 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         assert admin.post(f"/api/notices/{notice['id']}/read").status_code == 404
         assert user.post(f"/api/notices/{notice['id']}/read").json()["read"]
         assert action(admin, "/api/admin/advance", {}).status_code == 200
+        assert action(admin, "/api/admin/advance", {}).status_code == 200
         assert (
             action(user, "/api/wallet/top-up", {"amount": 1_000_000}).status_code == 200
         )
@@ -129,7 +140,9 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         current = user.get("/api/overview").json()
         assert current["balance"] == 363_250
         assert current["debt"] == 0
-        assert current["limit"] == 3_750_000
+        assert current["limit"] == 375_000
+        assert current["profile"]["paid_late_count"] == 2
+        assert current["profile"]["discipline_percent"] == 30
         assert current["profile"]["paid_late"]
         assert (
             len([r for r in current["transactions"] if r["kind"] == "installment"]) == 4
@@ -249,6 +262,9 @@ def test_week_brings_income_after_payments_and_reminders_are_personal(
         # The week's income covers the overdue payment without a top-up.
         overdue = next(p for p in current["payments"] if p["status"] == "overdue")
         assert action(user, f"/api/payments/{overdue['id']}", {}).json()["status"] == "paid"
+        recovered = user.get("/api/overview").json()
+        assert recovered["profile"]["paid_late_count"] == 0
+        assert recovered["limit"] == 825_500
 
 
 def test_users_rate_explanations_and_admin_sees_the_summary(tmp_path, monkeypatch):
@@ -263,7 +279,7 @@ def test_users_rate_explanations_and_admin_sees_the_summary(tmp_path, monkeypatc
         account = user.post("/api/auth/demo").json()
         other.post("/api/auth/demo")
         quote = user.post("/api/quote", json={"product_ids": [1]}).json()
-        assert quote["limit_text"].startswith("Лимит 50 000 ₽")
+        assert quote["limit_text"].startswith("Лимит 12 500 ₽")
         route = f"/api/quotes/{quote['id']}/rating"
         assert other.post(route, json={"score": 5}).status_code == 404
         assert user.post(route, json={"score": 6}).status_code == 422
