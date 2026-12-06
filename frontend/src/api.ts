@@ -6,11 +6,17 @@ export type Payment = { id: number; order_id: number; number: number; amount: nu
 export type Order = { id: number; day: string; total: number; items: Item[]; method: 'wallet' | 'bnpl'; paid: number }
 export type Notice = { id: number; payment_id: number; day: string; kind: string; text: string; mode: 'template' | 'gigachat'; read: boolean }
 export type Ledger = { id: number; day: string; amount: number; kind: string }
-export type Decision = { id?: number; approved: boolean; limit: number; reason: string; amounts: number[]; text: string; limit_text?: string; mode: Notice['mode']; total: number }
+type ForecastDay = { day: string; savings: number; income: number; additional: number; expenses: number; debts: number; reserve: number; cash: number }
+type RiskForecast = {
+  limit: number; q: number; equal_price: number; reason: string | null; limiting_date: string | null
+  history_mode: 'personal' | 'group' | 'insufficient'; wallet: number; reserved_expenses: number; days: ForecastDay[]
+}
+export type Decision = { id?: number; approved: boolean; limit: number; reason: string; amounts: number[]; dates?: string[]; text: string; limit_text?: string; mode: Notice['mode']; total: number }
 export type Selections = { cart: number[]; favorite: number[] }
 export type Overview = {
   today: string
-  profile: { income: number; expenses: number; balance: number; debt: number; overdue: boolean; paid_late: boolean; paid_late_count: number; discipline_percent: number }
+  profile: { income: number | null; expenses: number | null; overdue: boolean }
+  forecast: RiskForecast
   limit: number; active: number; next_payment: Payment | null; balance: number; debt: number
   payments: Payment[]; orders: Order[]; transactions: Ledger[]; notices: Notice[]
   months: { month: string; income: number; expenses: number }[]
@@ -41,5 +47,5 @@ export const money = (kopecks: number) => (kopecks % 100 ? rublesWithKopecks : r
 export const day = (value: string) => new Date(value + 'T12:00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
 export const mode = (value: string) => value === 'gigachat' ? 'GigaChat' : 'Шаблонный режим'
 export const ledgerLabels: Record<string, string> = {
-  income: 'Виртуальный доход', expense: 'Дополнительные расходы', salary: 'Доход за неделю', living: 'Регулярные расходы за неделю', topup: 'Пополнение', purchase: 'Покупка', installment: 'Платёж по рассрочке',
+  income: 'Виртуальный доход', expense: 'Дополнительные расходы', salary: 'Регулярный доход', living: 'Обязательные расходы', savings: 'Перевод из накоплений', external_debt: 'Погашение внешнего долга', topup: 'Пополнение', purchase: 'Покупка', installment: 'Платёж по рассрочке',
 }

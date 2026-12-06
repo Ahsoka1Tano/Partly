@@ -21,7 +21,7 @@ from httpx import HTTPError
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
-from .risk import MAXIMUM_LIMIT, Decision, Profile, Rules, assess
+from .risk import Decision, Forecast, Profile, assess
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,9 @@ KEEP = {
     "limit": (r"оста[тнв]", r"перв", r"лимит"),
     "balance": (r"перв", r"баланс"),
     "overdue": (r"просроч", r"лимит"),
+    "insufficient_data": (r"нет|недостат", r"данн|сведен"),
+    "budget_deficit": (r"не хват", r"обязательн"),
+    "schedule": (r"график|взнос", r"не хват"),
     "upcoming": (r"спи[сш]|сним", r"баланс", r"оставьте|убедитесь|проверьте|проследите|держите"),
     "low_balance": (r"спи[сш]", r"пополн"),
     "overdue_notice": (r"просроч", r"пополн", r"«Платежи»"),
@@ -97,7 +100,7 @@ def numbers(text: str) -> list[str]:
     found = []
     for raw in NUMBER.findall(text):
         value = re.sub(r"[\s  ]", "", raw)
-        found.append(value[:-3] if value.endswith(",00") else value)
+        found.append(value.removesuffix(",00"))
     return found
 
 
@@ -125,6 +128,12 @@ def decision_sentence(profile: Profile, price: int, decision: Decision) -> str:
     rest = price - first
     if decision.reason == "overdue":
         return "Лимит 0 ₽, пока есть просроченный платёж."
+    if decision.reason == "insufficient_data":
+        return "Недостаточно данных о средствах и обязательных платежах для расчёта лимита."
+    if decision.reason == "budget_deficit":
+        return "В ближайшие 21 день средств не хватит на уже известные обязательные платежи."
+    if decision.reason == "schedule":
+        return "По этому графику средств не хватит на один из взносов к сроку оплаты."
     if decision.reason == "limit":
         return (
             f"Остаток после первого платежа {rub(rest)} больше вашего "
@@ -141,19 +150,22 @@ def decision_sentence(profile: Profile, price: int, decision: Decision) -> str:
     )
 
 
-def limit_sentence(profile: Profile, limit: int) -> str:
-    """Why the limit is what it is, in one sentence."""
-    if profile.overdue:
+def limit_sentence(projection: Forecast) -> str:
+    if projection.reason == "overdue":
         return "Лимит 0 ₽, пока есть просроченный платёж."
-    free = max(0, profile.income - profile.expenses)
-    text = f"Лимит {rub(limit)} рассчитан из половины свободного месячного дохода {rub(free)}"
-    if profile.debt:
-        text += f" за вычетом долга {rub(profile.debt)}"
-    if profile.paid_late_count:
-        text += f" с коэффициентом {profile.discipline_percent}% за погашенные просрочки ({profile.paid_late_count})"
-    if limit == MAXIMUM_LIMIT:
-        text += f" с учётом верхнего предела {rub(MAXIMUM_LIMIT)}"
-    return text + "."
+    if projection.reason == "insufficient_data":
+        return "Недостаточно данных о средствах и обязательных платежах для расчёта лимита."
+    limiting = next(
+        day for day in projection.days if day.day == projection.limiting_date
+    )
+    if projection.reason == "budget_deficit":
+        return f"Лимит 0 ₽, поскольку к {human_day(date.fromisoformat(limiting.day))} не хватает средств на известные обязательства и резерв."
+    reserve = "личным" if projection.history_mode == "personal" else "групповым"
+    return (
+        f"Лимит {rub(projection.limit)} учитывает прогноз на 21 день, "
+        f"а самый тесный бюджет с {reserve} резервом {rub(limiting.reserve)} "
+        f"приходится на {human_day(date.fromisoformat(limiting.day))}."
+    )
 
 
 def reminder_sentence(kind: str, amount: int, due: date, product: str, balance: int) -> str:
@@ -221,7 +233,6 @@ def rephrase(reference: str, keep: tuple[str, ...] = ()) -> dict:
 class AgentState(TypedDict, total=False):
     profile: Profile
     price: int
-    rules: Rules
     decision: dict
     reference: str
     keep: tuple[str, ...]
@@ -239,13 +250,13 @@ class AgentState(TypedDict, total=False):
 
 
 def evaluate(state: AgentState):
-    decision = assess(state["profile"], state["price"], state["rules"])
+    decision = assess(state["profile"], state["price"])
     return {
         "decision": asdict(decision),
         "reason": decision.reason,
         "reference": decision_sentence(state["profile"], state["price"], decision),
         "keep": KEEP[decision.reason],
-        "limit_text": limit_sentence(state["profile"], decision.limit),
+        "limit_text": limit_sentence(decision.forecast),
     }
 
 

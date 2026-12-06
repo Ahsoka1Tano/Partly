@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from partly.database import build_engine, transaction
 from partly.main import create_app
-from partly.models import Product
+from partly.models import CashObservation, Clock, Product
 from partly.telegram import bind
 
 
@@ -15,6 +15,40 @@ def action(client, route, payload, key=None):
     return client.post(
         route, json=payload, headers={"Idempotency-Key": key or str(uuid4())}
     )
+
+
+def admin_login(admin):
+    assert (
+        admin.post(
+            "/api/auth/login",
+            json={
+                "email": "admin@partly.test",
+                "password": "test-only-admin",
+            },
+        ).status_code
+        == 200
+    )
+
+
+def set_clock(url, day=date(2026, 12, 1)):
+    engine = build_engine(url)
+    with transaction(engine, write=True) as db:
+        db.get(Clock, 1).today = day
+    engine.dispose()
+
+
+def calendar(admin, user_id, *, income=0, expenses=100, complete=True):
+    path = f"/api/admin/users/{user_id}/calendar"
+    response = admin.put(
+        path,
+        json={
+            "income": income,
+            "monthly_expenses": expenses,
+            "obligations_complete": complete,
+        },
+    )
+    assert response.status_code == 200
+    return path
 
 
 def test_catalog_adds_new_cards_once_to_an_existing_database(tmp_path):
@@ -52,6 +86,10 @@ def test_catalog_adds_new_cards_once_to_an_existing_database(tmp_path):
 
     with TestClient(create_app(url)) as client:
         assert client.post("/api/auth/demo").status_code == 200
+        assert (
+            action(client, "/api/wallet/top-up", {"amount": 5_000_000}).status_code
+            == 200
+        )
         order = action(
             client, "/api/checkout", {"product_ids": [lantern["id"]], "method": "bnpl"}
         )
@@ -60,9 +98,14 @@ def test_catalog_adds_new_cards_once_to_an_existing_database(tmp_path):
 
 def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
-    app = create_app(f"sqlite:///{tmp_path.as_posix()}/partly.sqlite3")
-    with TestClient(app) as client:
-        assert client.post("/api/auth/demo").status_code == 200
+    monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    url = f"sqlite:///{tmp_path.as_posix()}/partly.sqlite3"
+    app = create_app(url)
+    with TestClient(app) as client, TestClient(app) as admin:
+        set_clock(url)
+        admin_login(admin)
+        account = client.post("/api/auth/demo").json()
+        calendar(admin, account["id"])
         catalog = client.get("/api/products").json()
         assert len(catalog["products"]) == 42
         assert len(catalog["categories"]) == 18
@@ -70,7 +113,8 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
         basket = {"product_ids": [product["id"]]}
         quote = client.post("/api/quote", json=basket).json()
         assert quote["approved"]
-        assert quote["limit"] == 1_250_000
+        assert quote["limit"] == 1_874_934
+        assert quote["forecast"]["version"] == "1.3"
         assert quote["mode"] == "template"
         assert quote["amounts"] == [212250, 212250, 212250, 212250]
         key = str(uuid4())
@@ -87,11 +131,22 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
         overview = client.get("/api/overview").json()
         assert overview["balance"] == 2_287_750
         assert overview["debt"] == 636_750
-        assert overview["limit"] == 613_250
+        assert overview["limit"] == 1_238_184
+        assert quote["dates"] == [p["due"] for p in overview["payments"]]
+        basket = {
+            "product_ids": [
+                product["id"],
+                next(
+                    item["id"]
+                    for item in catalog["products"]
+                    if item["name"] == "Sonic Studio Max"
+                ),
+            ]
+        }
         quote = client.post("/api/quote", json=basket).json()
         assert (quote["approved"], quote["limit"], quote["reason"]) == (
             False,
-            613_250,
+            1_238_184,
             "limit",
         )
         rejection = action(client, "/api/checkout", {**basket, "method": "bnpl"}).json()
@@ -109,11 +164,11 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
 
 def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
-    # Exact balances below assume no weekly income; cash flow has its own test.
-    monkeypatch.setenv("PARTLY_WEEKLY_CASHFLOW", "false")
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
-    app = create_app(f"sqlite:///{tmp_path.as_posix()}/simulation.sqlite3")
+    url = f"sqlite:///{tmp_path.as_posix()}/simulation.sqlite3"
+    app = create_app(url)
     with TestClient(app) as user, TestClient(app) as admin:
+        set_clock(url)
         assert (
             admin.post(
                 "/api/auth/login",
@@ -125,8 +180,11 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
             == 200
         )
         account = user.post("/api/auth/demo").json()
+        calendar(admin, account["id"])
         # The panel is open to every user, but shows only their own profile.
-        assert [row["id"] for row in user.get("/api/admin").json()["users"]] == [account["id"]]
+        assert [row["id"] for row in user.get("/api/admin").json()["users"]] == [
+            account["id"]
+        ]
         assert (
             user.post(
                 "/api/auth/register",
@@ -185,10 +243,10 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         current = user.get("/api/overview").json()
         assert current["balance"] == 363_250
         assert current["debt"] == 0
-        assert current["limit"] == 375_000
-        assert current["profile"]["paid_late_count"] == 2
-        assert current["profile"]["discipline_percent"] == 30
-        assert current["profile"]["paid_late"]
+        assert current["limit"] == 272_313
+        assert not current["profile"]["overdue"]
+        assert current["forecast"]["reserved_expenses"] == 80
+        assert current["payments"][1]["failed_on"] == "2026-12-08"
         assert (
             len([r for r in current["transactions"] if r["kind"] == "installment"]) == 4
         )
@@ -203,13 +261,14 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
 
 def test_successful_autopay_and_wallet_order_persist(tmp_path, monkeypatch):
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
-    monkeypatch.setenv("PARTLY_WEEKLY_CASHFLOW", "false")
     db_url = f"sqlite:///{tmp_path.as_posix()}/accounts.sqlite3"
     credentials = {"email": "example@example.test", "password": "private-demo-pass"}
     with (
         TestClient(create_app(db_url)) as client,
         TestClient(create_app(db_url)) as admin,
     ):
+        set_clock(db_url)
+        admin_login(admin)
         assert client.get("/api/me").status_code == 401
         assert (
             client.post(
@@ -230,22 +289,23 @@ def test_successful_autopay_and_wallet_order_persist(tmp_path, monkeypatch):
         ).json()["approved"]
         assert client.get("/api/selections").json() == {"cart": [], "favorite": [1]}
         token = client.cookies.get("partly_session")
-        client.post("/api/auth/demo")
-        action(client, "/api/checkout", {"product_ids": [1], "method": "bnpl"})
-        admin.post(
-            "/api/auth/login",
-            json={"email": "admin@partly.test", "password": "test-only-admin"},
-        )
+        account = client.post("/api/auth/demo").json()
+        calendar(admin, account["id"])
+        assert action(
+            client, "/api/checkout", {"product_ids": [1], "method": "bnpl"}
+        ).json()["approved"]
         assert action(admin, "/api/admin/advance", {}).status_code == 200
         current = client.get("/api/overview").json()
-        assert current["balance"] == 2_075_500
+        assert current["balance"] == 2_075_460
         assert current["payments"][1]["status"] == "paid"
     with TestClient(create_app(db_url)) as client:
         client.cookies.set("partly_session", token)
         assert client.get("/api/me").status_code == 401
         client.cookies.clear()
         assert client.post("/api/auth/login", json=credentials).status_code == 200
-        assert client.get("/api/overview").json()["balance"] == 151_000
+        persisted = client.get("/api/overview").json()
+        assert len(persisted["orders"]) == 1
+        assert persisted["orders"][0]["paid"] == 849_000
         assert client.post("/api/auth/logout").status_code == 204
         assert client.get("/api/me").status_code == 401
 
@@ -268,48 +328,137 @@ def test_telegram_link_is_single_use_and_can_be_disconnected(tmp_path, monkeypat
     engine.dispose()
 
 
-def test_week_brings_income_after_payments_and_reminders_are_personal(
-    tmp_path, monkeypatch
-):
-    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+def test_calendar_executes_income_expenses_and_debts_before_bnpl(tmp_path, monkeypatch):
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
-    monkeypatch.delenv("PARTLY_WEEKLY_CASHFLOW", raising=False)
-    app = create_app(f"sqlite:///{tmp_path.as_posix()}/cashflow.sqlite3")
+    url = f"sqlite:///{tmp_path.as_posix()}/cashflow.sqlite3"
+    app = create_app(url)
     with TestClient(app) as user, TestClient(app) as admin:
-        admin.post(
-            "/api/auth/login",
-            json={"email": "admin@partly.test", "password": "test-only-admin"},
-        )
+        set_clock(url)
+        admin_login(admin)
         account = user.post("/api/auth/demo").json()
-        assert action(user, "/api/checkout", {"product_ids": [1], "method": "bnpl"}).json()[
-            "approved"
+        path = calendar(admin, account["id"])
+        basket = {"product_ids": [1], "method": "bnpl"}
+        assert action(user, "/api/checkout", basket).json()["approved"]
+        assert (
+            action(
+                admin, path.replace("/calendar", "/event"), {"kind": "drain"}
+            ).json()["balance"]
+            == 0
+        )
+        events = [
+            {
+                "key": "gift",
+                "kind": "additional",
+                "day": "2026-12-08",
+                "amount": 412_290,
+            },
+            {"key": "bill", "kind": "expense", "day": "2026-12-04", "amount": 100_000},
+            {"key": "loan", "kind": "debt", "day": "2026-12-08", "amount": 100_000},
+            {"key": "savings", "kind": "savings", "day": "2026-12-09", "amount": 100},
         ]
-        event = f"/api/admin/users/{account['id']}/event"
-        assert action(admin, event, {"kind": "drain"}).json()["balance"] == 0
+        for event in events:
+            payload = {**event, "confirmed": True}
+            assert user.post(path + "/entries", json=payload).status_code == 403
+            assert admin.post(path + "/entries", json=payload).status_code == 201
+            assert admin.post(path + "/entries", json=payload).status_code == 409
+        before = user.get("/api/overview").json()["forecast"]
+        assert before["days"][7]["additional"] == 0  # Group fallback.
+        assert before["days"][7]["debts"] == 312_250
+        assert before["days"][8]["savings"] == 100
         assert action(admin, "/api/admin/advance", {}).status_code == 200
         current = user.get("/api/overview").json()
-        # The payment due this week failed on an empty wallet before income arrived.
-        assert [p["status"] for p in current["payments"]] == [
-            "paid",
-            "overdue",
-            "upcoming",
-            "upcoming",
+        assert current["payments"][1]["status"] == "paid"
+        assert current["balance"] == 0
+        assert [row["kind"] for row in current["transactions"][:5]] == [
+            "installment",
+            "external_debt",
+            "living",
+            "living",
+            "income",
         ]
-        salary = 6_000_000 * 7 // 30
-        living = 3_500_000 * 7 // 30
-        kinds = {t["kind"]: t["amount"] for t in current["transactions"]}
-        assert kinds["salary"] == salary and kinds["living"] == -living
-        assert current["balance"] == salary - living
-        assert current["limit"] == 0
-        product = user.get("/api/products").json()["products"][0]["name"]
+        assert current["forecast"]["days"][0]["additional"] == 0
+        assert current["forecast"]["reserved_expenses"] == 0
+        assert action(admin, "/api/admin/advance", {}).status_code == 200
+        current = user.get("/api/overview").json()
+        assert current["forecast"]["days"][0]["savings"] == 0
+        assert current["balance"] == 80
         late = next(n for n in current["notices"] if n["kind"] == "overdue")
-        assert product in late["text"] and "2 122,50 ₽" in late["text"]
-        # The week's income covers the overdue payment without a top-up.
-        overdue = next(p for p in current["payments"] if p["status"] == "overdue")
-        assert action(user, f"/api/payments/{overdue['id']}", {}).json()["status"] == "paid"
-        recovered = user.get("/api/overview").json()
-        assert recovered["profile"]["paid_late_count"] == 0
-        assert recovered["limit"] == 825_500
+        product = user.get("/api/products").json()["products"][0]["name"]
+        assert product in late["text"] and "2\u00a0122,50\u00a0₽" in late["text"]
+
+
+def test_concurrent_distinct_checkouts_share_one_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    url = f"sqlite:///{tmp_path.as_posix()}/concurrency.sqlite3"
+    app = create_app(url)
+    with TestClient(app) as user, TestClient(app) as admin:
+        set_clock(url)
+        admin_login(admin)
+        account = user.post("/api/auth/demo").json()
+        calendar(admin, account["id"])
+        products = user.get("/api/products").json()["products"]
+        product = next(item for item in products if item["name"] == "Sonic Studio Max")
+        payload = {"product_ids": [product["id"]], "method": "bnpl"}
+        assert user.post(
+            "/api/quote", json={"product_ids": payload["product_ids"]}
+        ).json()["approved"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(
+                pool.map(
+                    lambda key: action(user, "/api/checkout", payload, key).json(),
+                    (str(uuid4()), str(uuid4())),
+                )
+            )
+        assert sorted(item["approved"] for item in outcomes) == [False, True]
+        assert len(user.get("/api/overview").json()["orders"]) == 1
+
+
+def test_personal_forecast_reacts_to_loss_of_known_income_and_unknown_expenses(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    url = f"sqlite:///{tmp_path.as_posix()}/personal.sqlite3"
+    app = create_app(url)
+    with TestClient(app) as user, TestClient(app) as admin:
+        set_clock(url)
+        admin_login(admin)
+        account = user.post("/api/auth/demo").json()
+        calendar(admin, account["id"], income=600_000)
+        for _ in range(8):
+            assert action(admin, "/api/admin/advance", {}).status_code == 200
+        assert user.get("/api/overview").json()["forecast"]["history_mode"] == "group"
+        assert action(admin, "/api/admin/advance", {}).status_code == 200
+        prior = user.get("/api/overview").json()["forecast"]
+        assert prior["history_mode"] == "personal"
+        assert prior["days"][-1]["income"] == 600_000
+        calendar(admin, account["id"], income=0)
+        changed = user.get("/api/overview").json()["forecast"]
+        assert changed["history_mode"] == "personal"
+        assert changed["days"][-1]["income"] == 0 and changed["limit"] < prior["limit"]
+        expense = {
+            "key": "surprise",
+            "kind": "expense",
+            "day": changed["snapshot_date"],
+            "amount": 1_000_000,
+            "confirmed": True,
+        }
+        path = f"/api/admin/users/{account['id']}/calendar/entries"
+        assert admin.post(path, json={**expense, "bad": True}).status_code == 422
+        assert admin.post(path, json=expense).status_code == 201
+        revised = user.get("/api/overview").json()["forecast"]
+        assert revised["reserved_expenses"] == 1_000_000
+        assert revised["days"][0]["reserve"] == 0
+        engine = build_engine(url)
+        with transaction(engine) as db:
+            row = db.get(
+                CashObservation, (account["id"], date.fromisoformat(expense["day"]))
+            )
+            assert row.actual_expense == row.plan_expense + 1_000_000
+        engine.dispose()
+        calendar(admin, account["id"], income=None, expenses=None)
+        result = user.post("/api/quote", json={"product_ids": [1]}).json()
+        assert not result["approved"]
+        assert result["reason"] == "insufficient_data"
 
 
 def test_users_rate_explanations_and_admin_sees_the_summary(tmp_path, monkeypatch):
@@ -324,7 +473,8 @@ def test_users_rate_explanations_and_admin_sees_the_summary(tmp_path, monkeypatc
         account = user.post("/api/auth/demo").json()
         other.post("/api/auth/demo")
         quote = user.post("/api/quote", json={"product_ids": [1]}).json()
-        assert quote["limit_text"].startswith("Лимит 12 500 ₽")
+        assert quote["forecast"]["version"] == "1.3"
+        assert quote["limit_text"]
         route = f"/api/quotes/{quote['id']}/rating"
         assert other.post(route, json={"score": 5}).status_code == 404
         assert user.post(route, json={"score": 6}).status_code == 422
@@ -342,7 +492,9 @@ def test_users_rate_explanations_and_admin_sees_the_summary(tmp_path, monkeypatc
         assert admin.get("/api/admin").json()["ratings"]["count"] == 0
 
 
-def test_every_user_opens_the_panel_but_only_sees_and_changes_their_own_data(tmp_path, monkeypatch):
+def test_every_user_opens_the_panel_but_only_sees_and_changes_their_own_data(
+    tmp_path, monkeypatch
+):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     app = create_app(f"sqlite:///{tmp_path.as_posix()}/panel.sqlite3")
     with TestClient(app) as guest, TestClient(app) as first, TestClient(app) as second:
@@ -351,13 +503,27 @@ def test_every_user_opens_the_panel_but_only_sees_and_changes_their_own_data(tmp
         mine = first.post("/api/auth/demo").json()
         other = second.post(
             "/api/auth/register",
-            json={"name": "Тест", "email": "tester@example.com", "password": "test-only-pass"},
+            json={
+                "name": "Тест",
+                "email": "tester@example.com",
+                "password": "test-only-pass",
+            },
         ).json()
-        assert action(second, f"/api/admin/users/{mine['id']}/event", {"kind": "drain"}).status_code == 404
+        assert (
+            action(
+                second, f"/api/admin/users/{mine['id']}/event", {"kind": "drain"}
+            ).status_code
+            == 404
+        )
         own = f"/api/admin/users/{other['id']}/event"
         assert action(second, own, {"kind": "drain"}).json()["balance"] == 0
         assert action(second, own, {"kind": "reset"}).status_code == 404
-        assert action(first, f"/api/admin/users/{mine['id']}/event", {"kind": "drain"}).status_code == 200
+        assert (
+            action(
+                first, f"/api/admin/users/{mine['id']}/event", {"kind": "drain"}
+            ).status_code
+            == 200
+        )
         panel = first.get("/api/admin").json()
         assert [row["id"] for row in panel["users"]] == [mine["id"]]
         assert all(row["user_id"] == mine["id"] for row in panel["ledger"])

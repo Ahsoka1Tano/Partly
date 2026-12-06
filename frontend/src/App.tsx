@@ -244,7 +244,7 @@ export function App() {
 
   function previewParts(product: Product): Part[] {
     return splitAmounts(product.price, product.count).map((amount, index) => ({
-      amount, due: addDays(today, index * 7), status: index === 0 ? 'paid' : 'draft', caption: partCaption(index),
+      amount, due: addDays(today, index * 7), status: 'draft', caption: partCaption(index),
     }))
   }
 
@@ -639,7 +639,7 @@ export function App() {
               <small className="muted">1 — непонятно, 5 — всё ясно</small>
             </div>}
             {decision.approved && <>
-              <Ribbon size="md" parts={decision.amounts.map((amount, index) => ({ amount, due: addDays(today, index * 7), status: index === 0 ? 'paid' : 'draft', caption: partCaption(index) }))} />
+              <Ribbon size="md" parts={decision.amounts.map((amount, index) => ({ amount, due: decision.dates?.[index] ?? addDays(today, index * 7), status: 'draft', caption: partCaption(index) }))} />
               <button className="button primary block large" disabled={pending} onClick={() => void purchase('bnpl')}>Оформить частями, сегодня {money(decision.amounts[0] ?? 0)}</button>
             </>}
             {!decision.approved && <div className="row-actions">

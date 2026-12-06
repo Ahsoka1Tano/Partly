@@ -1,12 +1,15 @@
 import json
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import date
 
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 
+from .agents import decision_sentence, limit_sentence
+from .calendar import risk_profile, synthetic_calendar
 from .models import (
     Clock,
+    FinanceCalendar,
     Installment,
     Ledger,
     Notice,
@@ -17,8 +20,7 @@ from .models import (
     Selection,
     Wallet,
 )
-from .agents import decision_sentence, limit_sentence
-from .risk import Profile, assess, available_limit
+from .risk import MAX_MONEY, assess, forecast
 
 
 def today(db):
@@ -45,19 +47,14 @@ def status(payment):
 def profile(db, user_id, installments=None):
     wallet = db.get(Wallet, user_id)
     installments = payments(db, user_id) if installments is None else installments
-    return Profile(
-        wallet.income,
-        wallet.expenses,
-        wallet.balance,
-        sum(p.amount for p in installments if not p.paid),
-        any(p.failed_on and not p.paid for p in installments),
-        sum(1 for p in installments if p.failed_on and p.paid and p.paid > p.due),
-    )
+    return risk_profile(db, wallet, today(db), installments)
 
 
 def post(db, wallet, amount, kind, day, *, order=None, installment=None):
     if wallet.balance + amount < 0:
         raise HTTPException(409, "Недостаточно средств на виртуальном балансе")
+    if wallet.balance + amount > MAX_MONEY:
+        raise HTTPException(409, "Сумма превышает поддерживаемый диапазон")
     if amount:
         wallet.balance += amount
         db.add(
@@ -81,6 +78,7 @@ def create_wallet(db, user_id, *, demo):
     )
     db.add(wallet)
     db.flush()
+    db.add(synthetic_calendar(wallet, today(db)))
     if demo:
         post(db, wallet, 2_500_000, "income", today(db))
     return wallet
@@ -112,19 +110,19 @@ def items_for(db, product_ids):
     ]
 
 
-def checkout(db, user_id, product_ids, method, rules):
+def checkout(db, user_id, product_ids, method):
     items = items_for(db, product_ids)
     total = sum(item["price"] for item in items)
     wallet = db.get(Wallet, user_id)
     day = today(db)
     if method == "bnpl":
         snapshot = profile(db, user_id)
-        decision = assess(snapshot, total, rules)
+        decision = assess(snapshot, total)
         result = {
             **asdict(decision),
             "amounts": list(decision.amounts),
             "text": decision_sentence(snapshot, total, decision),
-            "limit_text": limit_sentence(snapshot, decision.limit),
+            "limit_text": limit_sentence(decision.forecast),
             "mode": "template",
             "items": items,
             "total": total,
@@ -138,12 +136,14 @@ def checkout(db, user_id, product_ids, method, rules):
     if method == "wallet":
         post(db, wallet, -total, "purchase", day, order=order.id)
     else:
-        for index, amount in enumerate(decision.amounts):
+        for index, (amount, due) in enumerate(
+            zip(decision.amounts, decision.dates, strict=True)
+        ):
             installment = Installment(
                 order_id=order.id,
                 number=index + 1,
                 amount=amount,
-                due=day + timedelta(days=index * rules.interval_days),
+                due=date.fromisoformat(due),
             )
             db.add(installment)
             if index == 0:
@@ -182,12 +182,15 @@ def payment_row(p):
         "due": p.due,
         "status": status(p),
         "paid": p.paid,
+        "failed_on": p.failed_on.isoformat() if p.failed_on else None,
     }
 
 
 def overview(db, user):
     installments = payments(db, user.id)
     snapshot = profile(db, user.id, installments)
+    projection = forecast(snapshot)
+    calendar = db.get(FinanceCalendar, user.id)
     orders = list(
         db.scalars(
             select(Order).where(Order.user_id == user.id).order_by(Order.id.desc())
@@ -203,6 +206,8 @@ def overview(db, user):
     totals = {}
     categories = {}
     for row in transactions:
+        if row.kind == "savings":
+            continue
         month = row.day.isoformat()[:7]
         bucket = totals.setdefault(month, {"month": month, "income": 0, "expenses": 0})
         bucket["income" if row.amount > 0 else "expenses"] += abs(row.amount)
@@ -228,15 +233,16 @@ def overview(db, user):
     return {
         "today": today(db),
         "profile": {
-            **asdict(snapshot),
-            "paid_late": snapshot.paid_late_count > 0,
-            "discipline_percent": snapshot.discipline_percent,
+            "income": calendar.income if calendar else None,
+            "expenses": snapshot.monthly_expenses,
+            "overdue": snapshot.overdue,
         },
-        "limit": available_limit(snapshot),
+        "forecast": asdict(projection),
+        "limit": projection.limit,
         "active": len({row["order_id"] for row in open_rows}),
         "next_payment": next(iter(open_rows), None),
         "balance": snapshot.balance,
-        "debt": snapshot.debt,
+        "debt": sum(row["amount"] for row in open_rows),
         "payments": rows,
         "orders": [
             {

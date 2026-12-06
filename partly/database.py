@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
+from .calendar import seed_calendars
 from .catalog import CATALOG, CATEGORIES, COLLECTION
 from .models import Base, Clock, Product
 
@@ -31,10 +32,13 @@ def transaction(engine, *, write=False):
 def initialize(engine):
     with transaction(engine, write=True) as db:
         Base.metadata.create_all(db.connection())
-        if not db.get(Clock, 1):
-            db.add(
-                Clock(id=1, today=datetime.now(ZoneInfo("Asia/Yekaterinburg")).date())
+        clock = db.get(Clock, 1)
+        if clock is None:
+            clock = Clock(
+                id=1, today=datetime.now(ZoneInfo("Asia/Yekaterinburg")).date()
             )
+            db.add(clock)
+        seed_calendars(db, clock.today)
         existing_names = set(db.scalars(select(Product.name)))
         if not existing_names:
             db.add_all(
