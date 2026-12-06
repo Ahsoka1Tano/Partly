@@ -1,14 +1,17 @@
 import asyncio
 from datetime import date, timedelta
-from os import getenv
 
 from sqlalchemy import delete, select
 
 from .agents import REMINDER, classify_reminder
+from .calendar import regular_flows
 from .database import transaction
 from .finance import create_wallet, pay, post, today
 from .models import (
+    CalendarEntry,
+    CashObservation,
     Clock,
+    FinanceCalendar,
     Installment,
     Ledger,
     Notice,
@@ -19,15 +22,91 @@ from .models import (
     User,
     Wallet,
 )
+from .risk import valid_money
 from .telegram import configured_bot, send_notice
 
 
-def weekly_cashflow(db, day):
-    """Credit a week of the profile's monthly income, then spend a week of its
-    monthly expenses, never below a zero balance."""
-    for wallet in db.scalars(select(Wallet).order_by(Wallet.user_id)):
-        post(db, wallet, wallet.income * 7 // 30, "salary", day)
-        post(db, wallet, -min(wallet.balance, wallet.expenses * 7 // 30), "living", day)
+def run_day(db, wallet, terms, day, entries):
+    income, expense = regular_flows(terms, day)
+    due = [
+        row
+        for row in entries
+        if row.settled_on is None and row.known_on <= day and row.day <= day
+    ]
+    income_rows = [
+        row for row in due if row.kind == "income" and row.day == day and row.confirmed
+    ]
+    planned_income = [row for row in income_rows if row.known_on < day]
+    accrued = [
+        row for row in due if row.kind == "expense" and row.day == day and row.confirmed
+    ]
+    planned_expense = [row for row in accrued if row.known_on < day]
+    post(db, wallet, income, "salary", day)
+    for row in due:
+        if row.confirmed and (
+            row.kind == "savings"
+            or (row.kind in ("income", "additional") and row.day == day)
+        ):
+            kind = {"income": "salary", "additional": "income", "savings": "savings"}[
+                row.kind
+            ]
+            post(db, wallet, row.amount, kind, day)
+            row.settled_on = day
+    if expense:
+        regular = CalendarEntry(
+            user_id=wallet.user_id,
+            key=f"@regular:{day}",
+            kind="expense",
+            day=day,
+            amount=expense,
+            known_on=terms.known_on,
+            confirmed=True,
+        )
+        db.add(regular)
+        entries.append(regular)
+        due.append(regular)
+    held = 0
+    for row in sorted(due, key=lambda entry: (entry.day, entry.key)):
+        if row.kind not in ("expense", "debt") or not row.confirmed:
+            continue
+        if wallet.balance - held >= row.amount:
+            post(
+                db,
+                wallet,
+                -row.amount,
+                "living" if row.kind == "expense" else "external_debt",
+                day,
+            )
+            row.settled_on = day
+        else:
+            held += row.amount
+    observation = {
+        "plan_income": income + sum(row.amount for row in planned_income),
+        "actual_income": income + sum(row.amount for row in income_rows),
+        "plan_expense": expense + sum(row.amount for row in planned_expense),
+        "actual_expense": expense + sum(row.amount for row in accrued),
+    }
+    if (
+        terms.income is not None
+        and terms.monthly_expenses is not None
+        and terms.obligations_complete
+        and not any(row.kind == "expense" and not row.confirmed for row in due)
+        and all(valid_money(amount) for amount in observation.values())
+    ):
+        db.add(
+            CashObservation(
+                user_id=wallet.user_id,
+                day=day,
+                plan_known_on=max(
+                    [
+                        terms.known_on,
+                        *(row.known_on for row in planned_income + planned_expense),
+                    ]
+                ),
+                **observation,
+            )
+        )
+    return held
 
 
 def product_label(order):
@@ -36,24 +115,41 @@ def product_label(order):
 
 
 def advance(db):
-    day = today(db) + timedelta(days=7)
-    db.get(Clock, 1).today = day
+    start = today(db)
+    day = start + timedelta(days=7)
     pending = db.execute(
         select(Installment, Order)
         .join(Order)
         .where(Installment.paid.is_(None), Installment.due <= day + timedelta(days=7))
         .order_by(Installment.due, Installment.id)
     ).all()
-    # Payments due this week are collected first; the week's income arrives after.
-    for payment, order in pending:
-        if payment.due <= day:
+    wallets = list(db.scalars(select(Wallet).order_by(Wallet.user_id)))
+    calendars = {terms.user_id: terms for terms in db.scalars(select(FinanceCalendar))}
+    entries = {wallet.user_id: [] for wallet in wallets}
+    for entry in db.scalars(
+        select(CalendarEntry).where(
+            CalendarEntry.settled_on.is_(None), CalendarEntry.day <= day
+        )
+    ):
+        entries[entry.user_id].append(entry)
+    for offset in range(1, 8):
+        current = start + timedelta(days=offset)
+        held = {
+            wallet.user_id: run_day(
+                db, wallet, calendars[wallet.user_id], current, entries[wallet.user_id]
+            )
+            for wallet in wallets
+            if wallet.user_id in calendars
+        }
+        for payment, order in pending:
+            if payment.paid is not None or payment.due > current:
+                continue
             wallet = db.get(Wallet, order.user_id)
-            if wallet.balance >= payment.amount:
-                pay(db, wallet, payment, day)
+            if wallet.balance - held.get(wallet.user_id, 0) >= payment.amount:
+                pay(db, wallet, payment, current)
             else:
-                payment.failed_on = payment.failed_on or day
-    if getenv("PARTLY_WEEKLY_CASHFLOW", "true").lower() == "true":
-        weekly_cashflow(db, day)
+                payment.failed_on = payment.failed_on or current
+    db.get(Clock, 1).today = day
     existing = {
         (payment_id, kind)
         for payment_id, kind in db.execute(select(Notice.installment_id, Notice.kind))
@@ -109,7 +205,16 @@ def enrich_notices(engine, notices):
 
 def reset_demo(db, user: User):
     orders = select(Order.id).where(Order.user_id == user.id)
-    for model in (Ledger, Notice, Rating, Quote, Selection):
+    for model in (
+        Ledger,
+        Notice,
+        Rating,
+        Quote,
+        Selection,
+        CashObservation,
+        CalendarEntry,
+        FinanceCalendar,
+    ):
         db.execute(delete(model).where(model.user_id == user.id))
     db.execute(delete(Installment).where(Installment.order_id.in_(orders)))
     db.execute(delete(Order).where(Order.user_id == user.id))

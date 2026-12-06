@@ -1,8 +1,9 @@
 import csv
+from datetime import date, timedelta
 from pathlib import Path
 
 from .agents import KEEP, check_sentence, decision_sentence, limit_sentence
-from .risk import DEFAULT_RULES, Profile, assess
+from .risk import CashEvent, Profile, assess
 
 
 def reference_cases():
@@ -12,10 +13,27 @@ def reference_cases():
         .open(newline="", encoding="utf-8") as file
     ):
         for row in csv.DictReader(file):
+            day = date(2026, 12, 1)
+            events = (
+                (
+                    CashEvent(
+                        row["id"],
+                        row["event"],
+                        day + timedelta(days=int(row["offset"])),
+                        int(row["amount"]),
+                        day,
+                    ),
+                )
+                if row["event"]
+                else ()
+            )
             profile = Profile(
-                *(int(row[key]) for key in ("income", "expenses", "balance", "debt")),
-                row["overdue"] == "1",
-                int(row["paid_late_count"]),
+                day,
+                int(row["balance"]),
+                int(row["monthly_expenses"]),
+                row["complete"] == "1",
+                overdue=row["overdue"] == "1",
+                events=events,
             )
             yield (
                 row["id"],
@@ -32,14 +50,14 @@ def evaluation():
     cases = list(reference_cases())
     correct = explained = 0
     for _, profile, price, limit, reason in cases:
-        result = assess(profile, price, DEFAULT_RULES)
+        result = assess(profile, price)
         correct += (result.limit, result.reason, result.approved) == (
             limit,
             reason,
             reason == "approved",
         )
         decision = decision_sentence(profile, price, result)
-        limit_text = limit_sentence(profile, result.limit)
+        limit_text = limit_sentence(result.forecast)
         explained += (
             check_sentence(decision, decision, KEEP[result.reason]) is None
             and check_sentence(limit_text, limit_text) is None

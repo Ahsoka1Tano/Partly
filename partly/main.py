@@ -1,11 +1,12 @@
 from contextlib import asynccontextmanager
+from datetime import date
 from os import getenv
 from secrets import token_hex
 from typing import Annotated, Literal
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Cookie, FastAPI, Header, HTTPException, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, select
 
 from .agents import UNDERWRITER
@@ -17,6 +18,7 @@ from .auth import (
     start_session,
     verify,
 )
+from .calendar import record_discovered_expense
 from .catalog import CATEGORIES, COLLECTION_CATEGORIES, COLLECTION_DETAILS
 from .database import build_engine, engine_from_env, initialize, transaction
 from .evaluation import evaluation
@@ -33,6 +35,8 @@ from .finance import (
     today,
 )
 from .models import (
+    CalendarEntry,
+    FinanceCalendar,
     Installment,
     Ledger,
     Login,
@@ -46,7 +50,7 @@ from .models import (
     User,
     Wallet,
 )
-from .risk import Rules
+from .risk import DEFAULT_RULES, MAX_MONEY, FlowKind
 from .simulation import advance, balance_event, enrich_notices, reset_demo
 from .telegram import configured_bot, pairing_link
 
@@ -101,6 +105,27 @@ class SimulationEvent(BaseModel):
         return self
 
 
+CalendarAmount = Annotated[int, Field(ge=0, le=MAX_MONEY, strict=True)]
+
+
+class CalendarSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    income: CalendarAmount | None
+    monthly_expenses: CalendarAmount | None
+    obligations_complete: bool
+
+
+class CalendarPayment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    kind: FlowKind
+    day: date
+    amount: Annotated[int, Field(gt=0, le=MAX_MONEY, strict=True)]
+    confirmed: bool
+
+
 def user_row(user):
     return {
         "id": user.id,
@@ -137,7 +162,7 @@ def agent_summary(quotes, notices):
 
 def create_app(url=None):
     engine = build_engine(url) if url else engine_from_env()
-    rules = Rules.from_env()
+    rules = DEFAULT_RULES
     demo_enabled = getenv("PARTLY_DEMO_ENABLED", "true").lower() == "true"
     secure_cookie = getenv("PARTLY_COOKIE_SECURE", "false").lower() == "true"
 
@@ -354,9 +379,7 @@ def create_app(url=None):
             items = items_for(db, data.product_ids)
             snapshot = profile(db, user_id)
         total = sum(item["price"] for item in items)
-        agent = UNDERWRITER.invoke(
-            {"profile": snapshot, "price": total, "rules": rules}
-        )
+        agent = UNDERWRITER.invoke({"profile": snapshot, "price": total})
         result = {
             **agent["decision"],
             "text": agent["text"],
@@ -402,7 +425,7 @@ def create_app(url=None):
                 user.id,
                 key,
                 ["buy", data.method, data.product_ids],
-                lambda: checkout(db, user.id, data.product_ids, data.method, rules),
+                lambda: checkout(db, user.id, data.product_ids, data.method),
             )
 
     @app.post("/api/payments/{payment_id}")
@@ -595,6 +618,37 @@ def create_app(url=None):
             return idempotent(
                 db, admin.id, key, [user_id, data.kind, data.amount], execute
             )
+
+    @app.put("/api/admin/users/{user_id}/calendar")
+    def update_calendar(user_id: int, data: CalendarSettings, token: Token = None):
+        with transaction(engine, write=True) as db:
+            current_user(db, token, admin=True)
+            calendar = db.get(FinanceCalendar, user_id)
+            if calendar is None:
+                raise HTTPException(404, "Финансовый профиль не найден")
+            for name, value in data.model_dump().items():
+                setattr(calendar, name, value)
+            calendar.known_on = today(db)
+            return {"known_on": calendar.known_on}
+
+    @app.post("/api/admin/users/{user_id}/calendar/entries", status_code=201)
+    def add_calendar_entry(user_id: int, data: CalendarPayment, token: Token = None):
+        with transaction(engine, write=True) as db:
+            current_user(db, token, admin=True)
+            if db.get(FinanceCalendar, user_id) is None:
+                raise HTTPException(404, "Финансовый профиль не найден")
+            day = today(db)
+            if data.kind in ("income", "additional") and data.day <= day:
+                raise HTTPException(
+                    422, "Для ожидаемого поступления укажите будущую дату"
+                )
+            if db.get(CalendarEntry, (user_id, data.key)):
+                raise HTTPException(409, "Событие уже внесено в календарь")
+            entry = CalendarEntry(user_id=user_id, known_on=day, **data.model_dump())
+            db.add(entry)
+            if entry.kind == "expense" and entry.day <= day:
+                record_discovered_expense(db, entry, day)
+            return {"key": data.key, "known_on": day}
 
     return app
 

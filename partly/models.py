@@ -43,6 +43,39 @@ class Wallet(Base):
     expenses: Mapped[int]
 
 
+class FinanceCalendar(Base):
+    __tablename__ = "finance_calendars"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    known_on: Mapped[date]
+    income: Mapped[int | None]
+    monthly_expenses: Mapped[int | None]
+    obligations_complete: Mapped[bool]
+
+
+class CalendarEntry(Base):
+    __tablename__ = "calendar_entries"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    key: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    day: Mapped[date]
+    amount: Mapped[int]
+    known_on: Mapped[date]
+    confirmed: Mapped[bool]
+    settled_on: Mapped[date | None]
+
+
+class CashObservation(Base):
+    __tablename__ = "cash_observations"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
+    plan_known_on: Mapped[date]
+    plan_income: Mapped[int]
+    actual_income: Mapped[int]
+    plan_expense: Mapped[int]
+    actual_expense: Mapped[int]
+    reliable: Mapped[bool] = mapped_column(default=True)
+
+
 class Product(Base):
     __tablename__ = "products"
     id: Mapped[int] = mapped_column(primary_key=True)
