@@ -264,6 +264,7 @@ export function App() {
         </button>
         <a className="product-name" href={'#product/' + product.id}>{product.name}</a>
         <p className="product-category">{product.category}</p>
+        {product.card && <small className="muted">Оценка {product.card.rating.toFixed(1).replace('.', ',')} / 5</small>}
         {/* Once the product is in the cart, the button leads to the cart instead of adding it again. */}
         {inCart ? <a className="cart-button selected" href="#cart"><ShoppingBag size={17} />В корзину</a>
           : <button className="cart-button" disabled={pending} onClick={() => void toggle('cart', product)}><Plus size={17} />Добавить</button>}
@@ -447,6 +448,7 @@ export function App() {
             <p className="product-category">{selectedProduct.category}</p>
             <h1>{selectedProduct.name}</h1>
             <p className="detail-spec">{selectedProduct.detail}</p>
+            {selectedProduct.card && <p className="muted">Оценка {selectedProduct.card.rating.toFixed(1).replace('.', ',')} / 5 · {selectedProduct.card.review_count} {plural(selectedProduct.card.review_count, 'отзыв', 'отзыва', 'отзывов')} · Остаток по карточке {selectedProduct.card.stock} шт.</p>}
             <strong className="detail-price">{money(selectedProduct.price)}</strong>
             <div className="detail-split">
               <p><b>{selectedProduct.count} платежа по {money(selectedProduct.first)}</b> без переплаты. Первый платёж при покупке, остальные раз в неделю.</p>
@@ -460,6 +462,10 @@ export function App() {
               <button className={`icon favorite-inline ${selections.favorite.includes(selectedProduct.id) ? 'selected' : ''}`} aria-pressed={selections.favorite.includes(selectedProduct.id)} aria-label="В избранное" disabled={pending} onClick={() => void toggle('favorite', selectedProduct)}><Heart size={20} /></button>
             </div>
             <p className="muted fine">Перед оформлением Partly проверит лимит и объяснит решение.</p>
+            {selectedProduct.card && <section>
+              <h2>Характеристики</h2>
+              <ul>{selectedProduct.card.specifications.map((specification) => <li key={specification}>{specification}</li>)}</ul>
+            </section>}
           </div>
         </article>
       </>}

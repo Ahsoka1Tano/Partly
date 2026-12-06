@@ -17,7 +17,7 @@ from .auth import (
     start_session,
     verify,
 )
-from .catalog import CATEGORIES
+from .catalog import CATEGORIES, COLLECTION_CATEGORIES, COLLECTION_DETAILS
 from .database import build_engine, engine_from_env, initialize, transaction
 from .evaluation import evaluation
 from .finance import (
@@ -282,7 +282,7 @@ def create_app(url=None):
                 )
             rows = db.scalars(query.order_by(Product.id))
             return {
-                "categories": CATEGORIES,
+                "categories": (*CATEGORIES, *COLLECTION_CATEGORIES),
                 "products": [
                     {
                         "id": p.id,
@@ -291,6 +291,7 @@ def create_app(url=None):
                         "price": p.price,
                         "detail": p.detail,
                         "image": p.image,
+                        "card": COLLECTION_DETAILS.get(p.image),
                         "first": (p.price + rules.installments - 1)
                         // rules.installments,
                         "count": rules.installments,

@@ -4,7 +4,10 @@ import { money, type Overview, type Payment, type Product } from './api'
 
 export const statusLabels: Record<Payment['status'], string> = { paid: 'Оплачен', overdue: 'Просрочен', upcoming: 'Предстоит' }
 
-export function ProductImage({ product, className = '' }: { product: Pick<Product, 'image' | 'name'>; className?: string }) {
+export function ProductImage({ product, className = '' }: { product: Pick<Product, 'image' | 'name' | 'card'>; className?: string }) {
+  if (product.card) {
+    return <img className={`product-image collection-image ${className}`} src={product.card.image_url} alt={product.name} loading="lazy" decoding="async" width={1024} height={1024} />
+  }
   const position = `${(product.image % 4) * 100 / 3}% ${Math.floor(product.image / 4) * 100 / 3}%`
   return <div className={`product-image ${className}`} role="img" aria-label={product.name} style={{ backgroundPosition: position }} />
 }

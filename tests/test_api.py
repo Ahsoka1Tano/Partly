@@ -5,8 +5,9 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from partly.database import build_engine
+from partly.database import build_engine, transaction
 from partly.main import create_app
+from partly.models import Product
 from partly.telegram import bind
 
 
@@ -16,12 +17,56 @@ def action(client, route, payload, key=None):
     )
 
 
+def test_catalog_adds_new_cards_once_to_an_existing_database(tmp_path):
+    url = f"sqlite:///{tmp_path.as_posix()}/catalog.sqlite3"
+    engine = build_engine(url)
+    with transaction(engine, write=True) as db:
+        Product.__table__.create(db.connection())
+        db.add(
+            Product(
+                id=7,
+                name="Старый товар",
+                category="Электроника",
+                price=710_000,
+                image=6,
+                detail="Существующая карточка",
+            )
+        )
+    engine.dispose()
+
+    for _ in range(2):
+        with TestClient(create_app(url)) as client:
+            catalog = client.get("/api/products").json()
+            assert len(catalog["products"]) == 11
+            assert catalog["products"][0]["id"] == 7
+            assert "Снаряжение и освещение" in catalog["categories"]
+            (lantern,) = client.get("/api/products", params={"q": "фонарь"}).json()[
+                "products"
+            ]
+            assert lantern["name"] == "Шахтёрский фонарь Мории"
+            assert lantern["price"] == 340_000
+            assert lantern["first"] == 85_000
+            assert lantern["card"]["image_url"] == "/products/moria-lantern.webp"
+            assert lantern["card"]["stock"] == 18
+            assert len(lantern["card"]["specifications"]) == 5
+
+    with TestClient(create_app(url)) as client:
+        assert client.post("/api/auth/demo").status_code == 200
+        order = action(
+            client, "/api/checkout", {"product_ids": [lantern["id"]], "method": "bnpl"}
+        )
+        assert order.json()["approved"]
+
+
 def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     app = create_app(f"sqlite:///{tmp_path.as_posix()}/partly.sqlite3")
     with TestClient(app) as client:
         assert client.post("/api/auth/demo").status_code == 200
-        product = client.get("/api/products").json()["products"][0]
+        catalog = client.get("/api/products").json()
+        assert len(catalog["products"]) == 42
+        assert len(catalog["categories"]) == 18
+        product = catalog["products"][0]
         basket = {"product_ids": [product["id"]]}
         quote = client.post("/api/quote", json=basket).json()
         assert quote["approved"]
