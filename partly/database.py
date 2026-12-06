@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
-from .catalog import CATALOG, CATEGORIES
+from .catalog import CATALOG, CATEGORIES, COLLECTION
 from .models import Base, Clock, Product
 
 
@@ -35,7 +35,8 @@ def initialize(engine):
             db.add(
                 Clock(id=1, today=datetime.now(ZoneInfo("Asia/Yekaterinburg")).date())
             )
-        if db.scalar(select(Product.id).limit(1)) is None:
+        existing_names = set(db.scalars(select(Product.name)))
+        if not existing_names:
             db.add_all(
                 Product(
                     name=name,
@@ -46,6 +47,17 @@ def initialize(engine):
                 )
                 for name, category, rubles, image, detail in CATALOG
             )
+        db.add_all(
+            Product(
+                name=card["name"],
+                category=card["category"],
+                price=card["rubles"] * 100,
+                image=card["image"],
+                detail=card["description"],
+            )
+            for card in COLLECTION
+            if card["name"] not in existing_names
+        )
 
 
 def engine_from_env():

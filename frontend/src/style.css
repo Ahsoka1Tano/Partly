@@ -185,6 +185,7 @@ small { font-size: 13px; }
 .products { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 14px; }
 .product { position: relative; display: flex; flex-direction: column; padding: 8px; border-radius: var(--r-lg); background: var(--paper); border: 1px solid var(--line); }
 .product-image { aspect-ratio: 1; border-radius: 12px; background: var(--sage) url('/catalog.png') no-repeat; background-size: 400% 400%; }
+.collection-image { display: block; width: 100%; height: auto; object-fit: cover; background: var(--sage); }
 .product-visual { display: block; border-radius: 12px; overflow: hidden; }
 .product-visual .product-image { transition: transform .35s ease; }
 .product:hover .product-visual .product-image { transform: scale(1.03); }

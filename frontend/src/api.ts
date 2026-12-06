@@ -1,5 +1,6 @@
 export type User = { id: number; name: string; email: string; is_admin: boolean; is_demo: boolean; telegram_linked: boolean }
-export type Product = { id: number; name: string; category: string; price: number; detail: string; image: number; first: number; count: number }
+type CatalogCard = { image_url: string; rating: number; review_count: number; stock: number; specifications: string[] }
+export type Product = { id: number; name: string; category: string; price: number; detail: string; image: number; first: number; count: number; card: CatalogCard | null }
 export type Item = Pick<Product, 'id' | 'name' | 'price' | 'category'>
 export type Payment = { id: number; order_id: number; number: number; amount: number; due: string; paid: string | null; status: 'paid' | 'overdue' | 'upcoming' }
 export type Order = { id: number; day: string; total: number; items: Item[]; method: 'wallet' | 'bnpl'; paid: number }

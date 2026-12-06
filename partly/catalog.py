@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 CATEGORIES = (
     "Смартфоны",
     "Ноутбуки и компьютеры",
@@ -68,3 +71,15 @@ CATALOG = [
         "Регулировка угла, таймер, тёплый и нейтральный свет",
     ),
 ]
+
+COLLECTION = json.loads(
+    Path(__file__).with_name("collection.json").read_text(encoding="utf-8")
+)
+COLLECTION_CATEGORIES = tuple(dict.fromkeys(card["category"] for card in COLLECTION))
+COLLECTION_DETAILS = {
+    card["image"]: {
+        key: card[key]
+        for key in ("image_url", "rating", "review_count", "stock", "specifications")
+    }
+    for card in COLLECTION
+}
