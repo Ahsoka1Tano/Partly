@@ -465,11 +465,11 @@ export function App() {
             <div className="finance-total"><span><Layers size={17} />Долг по рассрочкам</span><strong>{money(overview.debt)}</strong>
               <a className="link" href="#installments">Графики рассрочек</a></div>
           </section>
+          <FinancialProfile today={overview.today} refreshed={refresh} />
           {overview.next_payment && <section className="card span-2">
             <div className="section-heading"><h2>Ближайший платёж</h2><a className="link" href="#payments">Все платежи <ChevronRight size={16} /></a></div>
             {paymentRow(overview.next_payment)}
           </section>}
-          <FinancialProfile today={overview.today} refreshed={refresh} />
           <section className="card span-2"><div className="section-heading"><h2>Из чего состоит лимит</h2></div><LimitChain overview={overview} /></section>
           <section className="card"><h2>Доходы и расходы</h2>{analyticsChart()}</section>
           <section className="card"><h2>Куда уходят деньги</h2>
