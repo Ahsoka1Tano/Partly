@@ -1,23 +1,24 @@
 import {
-  ArrowLeft, Backpack, Bell, Bot, CalendarClock, ChartNoAxesColumn, ChevronRight, CircleAlert, CircleCheck,
-  Grid2X2, Headphones, Heart, House, Keyboard, Laptop, Layers, LogOut, NotebookPen, Package, Plus, Search,
-  Send, Shirt, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Speaker, UserRound, Wallet, CreditCard,
+  ArrowLeft, Bell, Bot, CalendarClock, ChevronRight, CircleAlert, CircleCheck,
+  Grid2X2, Heart, House, Layers, LogOut, Package, Plus, Search,
+  Send, ShoppingBag, SlidersHorizontal, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
 import { Admin } from './Admin'
-import { addDays, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
+import { Categories, diverseProducts } from './Categories'
+import { FinancialProfile } from './FinancialProfile'
+import { addDays, AvatarMark, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
 
 const emptySelections: Selections = { cart: [], favorite: [] }
 const sections = [
-  ['home', 'Главная', House], ['catalog', 'Маркетплейс', Grid2X2], ['installments', 'Рассрочки', Layers],
-  ['payments', 'Платежи', CreditCard], ['orders', 'Покупки', Package], ['analytics', 'Аналитика', ChartNoAxesColumn],
+  ['home', 'Главная', House], ['finance', 'Partly Финансы', Wallet], ['installments', 'Рассрочки', Layers],
+  ['payments', 'Платежи', CreditCard],
 ] as const
-const categoryIcons: Record<string, typeof Smartphone> = {
-  'Смартфоны': Smartphone, 'Ноутбуки и компьютеры': Laptop, 'Наушники': Headphones, 'Компьютерная периферия': Keyboard,
-  'Электроника': Speaker, 'Одежда': Shirt, 'Аксессуары': Backpack, 'Товары для учёбы': NotebookPen,
+const currentPage = () => {
+  const hash = window.location.hash.slice(1)
+  return hash === 'analytics' ? 'finance' : hash || 'home'
 }
-const currentPage = () => window.location.hash.slice(1) || 'home'
 const go = (page: string) => { window.location.hash = page === 'home' ? '' : page }
 const todayIso = () => new Date().toISOString().slice(0, 10)
 const plural = (n: number, one: string, few: string, many: string) => {
@@ -48,7 +49,7 @@ function AccountForm({ onUser, demo }: { onUser: (user: User) => Promise<void>; 
   }
   return <>
     {demo && <div className="demo-offer">
-      <p>Готовый профиль с доходом 60&nbsp;000&nbsp;₽ и балансом 25&nbsp;000&nbsp;₽. Подходит, чтобы сразу оформить первую покупку частями.</p>
+      <p>В демо уже настроен виртуальный финансовый профиль с балансом 25&nbsp;000&nbsp;₽.</p>
       <button className="button primary block" onClick={() => void submit()} disabled={pending}>Войти в демо-профиль</button>
     </div>}
     <form className="form" onSubmit={submit}>
@@ -68,6 +69,7 @@ export function App() {
   const [overview, setOverview] = useState<Overview | null>(null)
   const [products, setProducts] = useState<Product[]>([])
   const [categories, setCategories] = useState<string[]>([])
+  const [categoriesOpen, setCategoriesOpen] = useState(false)
   const [selections, setSelections] = useState(emptySelections)
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('')
@@ -96,7 +98,7 @@ export function App() {
   signedIn.current = user !== null
   useEffect(() => {
     // Virtual time can move on the server (admin panel), so each navigation pulls fresh balances.
-    const update = () => { setPage(currentPage()); window.scrollTo(0, 0); if (signedIn.current) void refresh().catch(() => undefined) }
+    const update = () => { setPage(currentPage()); setCategoriesOpen(false); window.scrollTo(0, 0); if (signedIn.current) void refresh().catch(() => undefined) }
     window.addEventListener('hashchange', update)
     return () => window.removeEventListener('hashchange', update)
   }, [])
@@ -226,17 +228,17 @@ export function App() {
     })
   }
 
-  const visible = products.filter((p) => (!category || p.category === category)
+  const feed = useMemo(() => diverseProducts(products), [products])
+  const visible = feed.filter((p) => (!category || p.category === category)
     && `${p.name} ${p.category} ${p.detail}`.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')))
   if (sort !== 'popular') visible.sort((a, b) => sort === 'asc' ? a.price - b.price : b.price - a.price)
   const cart = products.filter((p) => selections.cart.includes(p.id))
   const selectedProduct = products.find((p) => page === 'product/' + p.id)
   const unread = overview?.notices.filter((notice) => !notice.read).length ?? 0
-  const protectedPage = ['orders', 'installments', 'payments', 'analytics', 'settings', 'notices', 'cart', 'favorite'].includes(page)
+  const protectedPage = ['orders', 'installments', 'payments', 'finance', 'settings', 'notices', 'cart', 'favorite'].includes(page)
   const heading = sections.find(([section]) => section === page)?.[1] ??
-    ({ notices: 'Уведомления', favorite: 'Избранное', cart: 'Корзина', settings: 'Профиль' } as Record<string, string>)[page]
+    ({ orders: 'Заказы', catalog: 'Каталог', notices: 'Уведомления', favorite: 'Избранное', cart: 'Корзина', settings: 'Профиль' } as Record<string, string>)[page]
   const today = overview?.today ?? todayIso()
-  const featured = products.find((p) => p.name === 'Sonic Studio Max') ?? products[0]
   const productById = (id: number) => products.find((p) => p.id === id)
   const orderTitle = (order: Order) => order.items.map((item) => item.name).join(', ')
   const orderPayments = (order: Order) => overview?.payments.filter((p) => p.order_id === order.id) ?? []
@@ -248,7 +250,7 @@ export function App() {
     }))
   }
 
-  function resetCatalog(nextCategory = '') { setCategory(nextCategory); setSearch(''); go('catalog') }
+  function resetCatalog(nextCategory = '') { setCategory(nextCategory); setSearch(''); setCategoriesOpen(false); go('catalog') }
 
   function productCard(product: Product) {
     const favorite = selections.favorite.includes(product.id)
@@ -258,13 +260,10 @@ export function App() {
       <button className={`icon favorite ${favorite ? 'selected' : ''}`} aria-pressed={favorite} aria-label={`В избранное: ${product.name}`} disabled={pending} onClick={() => void toggle('favorite', product)}><Heart size={18} /></button>
       <div className="product-body">
         <strong className="price">{money(product.price)}</strong>
+        <a className="product-name" href={'#product/' + product.id}>{product.name}</a>
         <button className="split" onClick={() => checkout([product])} aria-label={`Оплатить частями: ${product.count} платежа по ${money(product.first)}`}>
-          <Ribbon size="sm" parts={Array.from({ length: product.count }, (_, index) => ({ amount: product.first, status: index === 0 ? 'paid' : 'draft' }))} />
           <span>{product.count} × {money(product.first)}</span>
         </button>
-        <a className="product-name" href={'#product/' + product.id}>{product.name}</a>
-        <p className="product-category">{product.category}</p>
-        {product.card && <small className="muted">Оценка {product.card.rating.toFixed(1).replace('.', ',')} / 5</small>}
         {/* Once the product is in the cart, the button leads to the cart instead of adding it again. */}
         {inCart ? <a className="cart-button selected" href="#cart"><ShoppingBag size={17} />В корзину</a>
           : <button className="cart-button" disabled={pending} onClick={() => void toggle('cart', product)}><Plus size={17} />Добавить</button>}
@@ -325,120 +324,53 @@ export function App() {
   return <>
     <header className="top"><div className="wrapper top-inner">
       <a className="logo" href="#home" aria-label="Partly, главная"><Logo /></a>
+      <button className="category-toggle" aria-haspopup="dialog" aria-controls="market-categories" aria-expanded={categoriesOpen}
+        onClick={() => setCategoriesOpen(!categoriesOpen)}><Grid2X2 size={18} /><span>Категории</span></button>
       <form className="search" role="search" onSubmit={(event) => { event.preventDefault(); setCategory(''); go('catalog') }}>
-        <Search size={19} /><input type="search" aria-label="Поиск товаров" placeholder="Наушники, ноутбук, рюкзак" value={search} onChange={(event) => { setSearch(event.target.value); if (page !== 'catalog' && event.target.value) go('catalog') }} />
+        <input type="search" aria-label="Поиск товаров" placeholder="Найти в Partly" value={search} onChange={(event) => {
+          setSearch(event.target.value); setCategory(''); if (page !== 'catalog' && event.target.value) go('catalog')
+        }} />
+        <button type="submit" aria-label="Найти товары"><Search size={20} /></button>
       </form>
       <div className="top-actions">
-        <a className="icon" href="#favorite" aria-label="Избранное"><Heart size={21} /></a>
-        <a className="icon counted" href="#cart" aria-label={`Корзина, товаров: ${cart.length}`}><ShoppingBag size={21} />{cart.length > 0 && <span>{cart.length}</span>}</a>
-        <a className="icon" href="#admin" aria-label="Панель управления" aria-current={page === 'admin' ? 'page' : undefined}><SlidersHorizontal size={21} /></a>
-        <a className="icon counted" href="#notices" aria-label={`Уведомления, непрочитанных: ${unread}`}><Bell size={21} />{unread > 0 && <span>{unread}</span>}</a>
-        {user ? <a className="avatar" href="#settings" aria-label="Профиль">{user.name.slice(0, 1).toUpperCase()}</a>
-          : <button className="button dark small" onClick={() => setModal('account')}>Войти</button>}
+        <a className="top-shortcut desktop-shortcut" href="#orders"><Package size={20} /><span>Заказы</span></a>
+        <a className="top-shortcut" href="#favorite" aria-label="Избранное"><Heart size={20} /><span>Избранное</span></a>
+        <a className="top-shortcut counted desktop-shortcut" href="#cart" aria-label={`Корзина, товаров: ${cart.length}`}><ShoppingBag size={20} /><span>Корзина</span>{cart.length > 0 && <span className="count-badge">{cart.length}</span>}</a>
+        <a className="top-shortcut counted" href="#notices" aria-label={`Уведомления, непрочитанных: ${unread}`}><Bell size={20} /><span>Уведомления</span>{unread > 0 && <span className="count-badge">{unread}</span>}</a>
+        {user ? <a className="top-shortcut desktop-shortcut" href="#settings" aria-label="Профиль"><AvatarMark name={user.name} /><span>Профиль</span></a>
+          : <button className="top-shortcut desktop-shortcut" onClick={() => setModal('account')}><UserRound size={20} /><span>Войти</span></button>}
       </div>
     </div>
       <nav className="nav" aria-label="Основная навигация"><div className="wrapper nav-inner">
-        {sections.map(([key, title, Icon]) => <a key={key} href={'#' + key} aria-current={page === key || (key === 'catalog' && page.startsWith('product/')) ? 'page' : undefined}>
-          <Icon size={18} /><span>{title}</span>{key === 'payments' && overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</a>)}
+        {sections.map(([key, title, Icon]) => <a key={key} className={key === 'home' || key === 'finance' ? undefined : 'desktop-nav'} href={'#' + key}
+          aria-current={page === key ? 'page' : undefined} aria-label={key === 'finance' ? title : undefined}>
+          <Icon size={18} /><span className={key === 'finance' ? 'finance-nav-desktop' : undefined}>{title}</span>
+          {key === 'finance' && <span className="finance-nav-mobile">Финансы</span>}
+          {key === 'payments' && overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</a>)}
+        <button className="mobile-nav mobile-categories" aria-haspopup="dialog" aria-expanded={categoriesOpen} onClick={() => setCategoriesOpen(!categoriesOpen)}><Grid2X2 size={18} /><span>Категории</span></button>
+        <a className="mobile-nav mobile-cart" href="#cart" aria-current={page === 'cart' ? 'page' : undefined}><ShoppingBag size={18} /><span>Корзина{cart.length > 0 ? ` (${cart.length})` : ''}</span></a>
+        <a className="mobile-nav mobile-profile" href="#settings" aria-current={page === 'settings' ? 'page' : undefined}><UserRound size={18} /><span>Профиль</span></a>
       </div></nav>
     </header>
+    {categoriesOpen && <Categories categories={categories} current={category} onPick={resetCatalog} close={() => setCategoriesOpen(false)} />}
 
     <main className="wrapper main">
       {message && <p className="toast" role="status"><CircleCheck size={18} />{message}</p>}
       {error && !modal && <p className="error" role="alert"><CircleAlert size={18} />{error}</p>}
       {loading && <p className="muted loading" role="status">Загружаем Partly…</p>}
 
-      {page === 'home' && !loading && <>
-        <section className="hero">
-          <div className="hero-copy">
-            <h1>Покупка сегодня, оплата в&nbsp;четыре шага</h1>
-            <p>Partly рассчитывает лимит оплаты частями, объясняет решение и напоминает о платежах. Все средства и покупки в песочнице виртуальные.</p>
-            <div className="hero-actions">
-              <button className="button primary large" onClick={() => resetCatalog()}>Выбрать товар</button>
-              {!user && <button className="button ghost large" onClick={() => setModal('account')}>Узнать свой лимит</button>}
-              {user && <a className="button ghost large" href="#analytics">Как считается лимит</a>}
-            </div>
+      {(page === 'home' || page === 'catalog') && !loading && <section aria-labelledby="market-title">
+        <div className="market-bar">
+          <div>
+            <h1 id="market-title">{page === 'home' ? 'Маркетплейс' : category || 'Все товары'}</h1>
+            {page === 'catalog' && <p className="muted">{search ? `По запросу «${search}»: ` : ''}{visible.length} {plural(visible.length, 'товар', 'товара', 'товаров')}</p>}
           </div>
-          {featured && <a className="hero-split" href={'#product/' + featured.id} aria-label={`${featured.name}, ${money(featured.price)}`}>
-            <ProductImage product={featured} className="hero-image" />
-            <div className="hero-split-body">
-              <div className="hero-split-title"><span>{featured.name}</span><strong>{money(featured.price)}</strong></div>
-              <Ribbon size="lg" animate parts={previewParts(featured)} label={`${featured.name} частями`} />
-            </div>
-          </a>}
-        </section>
-
-        <section className={`wallet ${overview?.profile.overdue ? 'has-overdue' : ''}`} aria-label="Мои финансы">
-          {overview ? <>
-            <div className="wallet-cell">
-              <span><Wallet size={17} />Баланс</span><strong>{money(overview.balance)}</strong>
-              <button className="wallet-link" onClick={() => setModal('topup')}><Plus size={15} />Пополнить</button>
-            </div>
-            <div className="wallet-cell">
-              <span><ShieldCheck size={17} />Лимит частями</span><strong>{money(overview.limit)}</strong>
-              <a className="wallet-link" href="#analytics">Из чего он состоит</a>
-            </div>
-            <div className="wallet-cell">
-              <span><CalendarClock size={17} />Ближайший платёж</span>
-              <strong>{overview.next_payment ? money(overview.next_payment.amount) : 'Нет'}</strong>
-              {overview.next_payment ? <span className={`wallet-note ${overview.next_payment.status}`}>{overview.next_payment.status === 'overdue' ? 'Просрочен с ' : ''}{day(overview.next_payment.due)}</span> : <span className="wallet-note">Платежей по графику нет</span>}
-            </div>
-            <div className="wallet-cell">
-              <span><Layers size={17} />Долг по рассрочкам</span><strong>{money(overview.debt)}</strong>
-              <a className="wallet-link" href="#installments">{overview.active} {plural(overview.active, 'активная', 'активные', 'активных')}</a>
-            </div>
-          </> : <div className="wallet-guest">
-            <div><strong>Лимит зависит от вас</strong><p>Войдите, и Partly покажет баланс, доступный лимит и формулу, по которой он рассчитан.</p></div>
-            <button className="button primary" onClick={() => setModal('account')}>Войти</button>
-          </div>}
-        </section>
-
-        <section className="section">
-          <div className="section-heading"><h2>Категории</h2></div>
-          <div className="categories">{categories.map((name) => {
-            const Icon = categoryIcons[name] ?? Grid2X2
-            return <button key={name} onClick={() => resetCatalog(name)}><Icon size={22} strokeWidth={1.7} /><span>{name}</span></button>
-          })}</div>
-        </section>
-
-        <section className="section">
-          <div className="section-heading"><h2>Популярное</h2><button className="link" onClick={() => resetCatalog()}>Весь каталог <ChevronRight size={16} /></button></div>
-          <div className="products">{products.slice(0, 10).map(productCard)}</div>
-        </section>
-
-        {overview && <div className="duo section">
-          <section className="card">
-            <div className="section-heading"><h2>Ближайшие платежи</h2><a className="link" href="#payments">Все платежи <ChevronRight size={16} /></a></div>
-            {overview.payments.filter((p) => p.status !== 'paid').slice(0, 4).map((p) => paymentRow(p, false))}
-            {!overview.payments.some((p) => p.status !== 'paid') && <p className="muted">Открытых платежей нет. Оформите покупку частями, и график появится здесь.</p>}
-          </section>
-          <section className="card">
-            <div className="section-heading"><h2>Из чего состоит лимит</h2></div>
-            <LimitChain overview={overview} />
-          </section>
-        </div>}
-      </>}
-
-      {page === 'catalog' && <div className="catalog">
-        <aside className="rail" aria-label="Фильтры">
-          <h1>Маркетплейс</h1>
-          <div className="rail-list" role="group" aria-label="Категории">
-            <button className={!category ? 'active' : ''} onClick={() => setCategory('')}><Grid2X2 size={18} />Все товары<small>{products.length}</small></button>
-            {categories.map((name) => {
-              const Icon = categoryIcons[name] ?? Grid2X2
-              return <button key={name} className={category === name ? 'active' : ''} onClick={() => setCategory(name)}><Icon size={18} />{name}<small>{products.filter((p) => p.category === name).length}</small></button>
-            })}
-          </div>
-        </aside>
-        <div>
-          <div className="catalog-bar">
-            <p className="muted">{search ? `По запросу «${search}»: ` : ''}{visible.length} {plural(visible.length, 'товар', 'товара', 'товаров')}</p>
-            <label className="sort">Сортировка<select value={sort} onChange={(event) => setSort(event.target.value)}><option value="popular">Популярные</option><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option></select></label>
-          </div>
-          {!loading && !visible.length && emptyState(Search, 'Ничего не нашлось. Попробуйте другое слово или выберите все товары.', { label: 'Показать все товары', onClick: () => { setSearch(''); setCategory('') } })}
-          <div className="products">{visible.map(productCard)}</div>
+          {page === 'catalog' && <label className="sort">Сортировка<select value={sort} onChange={(event) => setSort(event.target.value)}><option value="popular">По умолчанию</option><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option></select></label>}
+          {page === 'home' && <button className="link" onClick={() => resetCatalog()}>Весь каталог <ChevronRight size={16} /></button>}
         </div>
-      </div>}
+        {page === 'catalog' && !visible.length && emptyState(Search, 'Ничего не нашлось. Попробуйте другое слово или выберите все товары.', { label: 'Показать все товары', onClick: () => resetCatalog() })}
+        <div className="products">{(page === 'home' ? feed : visible).map(productCard)}</div>
+      </section>}
 
       {selectedProduct && <>
         <a className="link back" href="#catalog"><ArrowLeft size={17} />К каталогу</a>
@@ -524,7 +456,20 @@ export function App() {
           })}
         </div> : emptyState(CalendarClock, 'Платежей пока нет.', { label: 'Выбрать товар', onClick: () => resetCatalog() }))}
 
-        {overview && page === 'analytics' && <div className="analytics">
+        {overview && page === 'finance' && <div className="analytics">
+          <section className="finance-summary span-2" aria-label="Мои финансы">
+            <div className="finance-total"><span><Wallet size={17} />Виртуальный баланс</span><strong>{money(overview.balance)}</strong>
+              <button className="button primary small" onClick={() => setModal('topup')}>Пополнить</button></div>
+            <div className="finance-total"><span><CreditCard size={17} />Лимит частями</span><strong>{money(overview.limit)}</strong>
+              <a className="link" href="#payments">Платежи{overdueCount ? ` · просрочено ${overdueCount}` : ''}</a></div>
+            <div className="finance-total"><span><Layers size={17} />Долг по рассрочкам</span><strong>{money(overview.debt)}</strong>
+              <a className="link" href="#installments">Графики рассрочек</a></div>
+          </section>
+          {overview.next_payment && <section className="card span-2">
+            <div className="section-heading"><h2>Ближайший платёж</h2><a className="link" href="#payments">Все платежи <ChevronRight size={16} /></a></div>
+            {paymentRow(overview.next_payment)}
+          </section>}
+          <FinancialProfile today={overview.today} refreshed={refresh} />
           <section className="card span-2"><div className="section-heading"><h2>Из чего состоит лимит</h2></div><LimitChain overview={overview} /></section>
           <section className="card"><h2>Доходы и расходы</h2>{analyticsChart()}</section>
           <section className="card"><h2>Куда уходят деньги</h2>
@@ -552,7 +497,7 @@ export function App() {
 
         {user && page === 'settings' && <div className="settings">
           <section className="card profile">
-            <span className="avatar big">{user.name.slice(0, 1).toUpperCase()}</span>
+            <span className="avatar big"><AvatarMark name={user.name} /></span>
             <div><h2>{user.name}</h2><p className="muted">{user.is_demo ? 'Демонстрационный профиль' : user.email}</p></div>
           </section>
           {(telegramEnabled || user.telegram_linked) && <section className="card">
@@ -571,7 +516,9 @@ export function App() {
             </div>
           </section>}
           <section className="card row-actions">
-            <a className="button dark" href="#admin">Панель управления</a>
+            <a className="button ghost" href="#orders"><Package size={17} />Заказы</a>
+            <a className="button ghost" href="#finance"><Wallet size={17} />Partly Финансы</a>
+            <a className="button ghost" href="#admin"><SlidersHorizontal size={17} />Панель тестирования</a>
             <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
               await api('/auth/logout', 'POST'); setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
             })}><LogOut size={17} />Выйти</button>
@@ -591,7 +538,7 @@ export function App() {
     <footer className="footer"><div className="wrapper footer-inner">
       <span className="logo small"><Logo /></span>
       <p>Прототип сервиса оплаты частями команды «6 Колец» по кейсу Сбера. Все средства и покупки в песочнице виртуальные.</p>
-      <a className="link" href="#analytics">Как считается лимит</a>
+      <a className="link" href="#finance">Как считается лимит</a>
     </div></footer>
 
     {modal && <Modal wide={modal === 'checkout'} title={modal === 'account' ? 'Вход в Partly' : modal === 'topup' ? 'Пополнить баланс' : 'Оформление покупки'} close={() => { setModal(null); setError('') }}>

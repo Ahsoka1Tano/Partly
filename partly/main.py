@@ -18,7 +18,7 @@ from .auth import (
     start_session,
     verify,
 )
-from .calendar import record_discovered_expense
+from .calendar import profile_schedules, record_discovered_expense
 from .catalog import CATEGORIES, COLLECTION_CATEGORIES, COLLECTION_DETAILS
 from .database import build_engine, engine_from_env, initialize, transaction
 from .evaluation import evaluation
@@ -36,6 +36,7 @@ from .finance import (
 )
 from .models import (
     CalendarEntry,
+    CashObservation,
     FinanceCalendar,
     Installment,
     Ledger,
@@ -43,6 +44,7 @@ from .models import (
     Notice,
     Order,
     Product,
+    ProfileEvent,
     Quote,
     Rating,
     Selection,
@@ -50,7 +52,7 @@ from .models import (
     User,
     Wallet,
 )
-from .risk import DEFAULT_RULES, MAX_MONEY, FlowKind
+from .risk import DEFAULT_RULES, MAX_MONEY, FlowKind, valid_money
 from .simulation import advance, balance_event, enrich_notices, reset_demo
 from .telegram import configured_bot, pairing_link
 
@@ -124,6 +126,89 @@ class CalendarPayment(BaseModel):
     day: date
     amount: Annotated[int, Field(gt=0, le=MAX_MONEY, strict=True)]
     confirmed: bool
+
+
+class ProfilePayment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(max_length=80, pattern=r"\S")
+    kind: FlowKind
+    day: date
+    amount: Annotated[int, Field(gt=0, le=MAX_MONEY, strict=True)]
+    frequency: Literal["once", "weekly", "monthly"]
+    status: Literal["planned", "confirmed", "recorded"]
+
+
+def event_row(row, as_of, execution=None):
+    return {
+        "id": row.id, "label": row.label, "kind": row.kind, "day": row.day.isoformat(),
+        "amount": row.amount, "frequency": row.frequency, "status": row.status,
+        "settled_on": row.day.isoformat() if row.status == "recorded" else (
+            execution.settled_on.isoformat() if execution and execution.settled_on else None
+        ),
+        "locked": row.status == "recorded" or (row.frequency == "once" and row.day <= as_of),
+    }
+
+
+def update_terms(calendar, data, day):
+    values = data.model_dump()
+    if any(getattr(calendar, name) != value for name, value in values.items()):
+        for name, value in values.items():
+            setattr(calendar, name, value)
+        calendar.known_on = day
+
+
+def save_profile_event(db, wallet, data, day, row=None):
+    if row and (row.status == "recorded" or (row.frequency == "once" and row.day <= day)):
+        raise HTTPException(409, "Прошедшее событие доступно только для просмотра")
+    if data.status == "recorded":
+        if data.day != day or data.frequency != "once" or (row and row.frequency != "once"):
+            raise HTTPException(422, "Фактическую операцию можно внести один раз текущей датой")
+    elif data.day <= day:
+        raise HTTPException(422, "Укажите дату после текущей даты песочницы")
+
+    label = data.label.strip()
+    duplicate = select(ProfileEvent.id).where(
+        ProfileEvent.user_id == wallet.user_id, ProfileEvent.label == label,
+        ProfileEvent.kind == data.kind, ProfileEvent.day == data.day,
+        ProfileEvent.frequency == data.frequency,
+    )
+    if row:
+        duplicate = duplicate.where(ProfileEvent.id != row.id)
+    if db.scalar(duplicate.limit(1)) is not None:
+        raise HTTPException(409, "Это событие уже есть в финансовом календаре")
+    if data.status == "recorded" and row is None and db.scalar(
+        select(ProfileEvent.id).where(
+            ProfileEvent.user_id == wallet.user_id, ProfileEvent.label == label,
+            ProfileEvent.kind == data.kind, ProfileEvent.amount == data.amount,
+            ProfileEvent.frequency == "once", ProfileEvent.day > day,
+        ).limit(1)
+    ) is not None:
+        raise HTTPException(409, "Отметьте фактическую операцию через изменение запланированного события")
+
+    if row is None:
+        row = ProfileEvent(user_id=wallet.user_id)
+        db.add(row)
+    for name, value in data.model_dump().items():
+        setattr(row, name, value)
+    row.label, row.known_on = label, day
+    if data.status == "recorded":
+        ledger_kind = {
+            "income": "salary", "additional": "income", "expense": "living",
+            "debt": "external_debt", "savings": "savings",
+        }[data.kind]
+        debit = data.kind in ("expense", "debt")
+        post(db, wallet, -data.amount if debit else data.amount, ledger_kind, day)
+        observation = db.get(CashObservation, (wallet.user_id, day))
+        if observation and data.kind in ("income", "expense"):
+            field = "actual_income" if data.kind == "income" else "actual_expense"
+            amount = getattr(observation, field) + data.amount
+            if valid_money(amount):
+                setattr(observation, field, amount)
+            else:
+                observation.reliable = False
+    db.flush()
+    return event_row(row, day)
 
 
 def user_row(user):
@@ -329,6 +414,75 @@ def create_app(url=None):
     def dashboard(token: Token = None):
         with transaction(engine) as db:
             return overview(db, current_user(db, token))
+
+    @app.get("/api/financial-profile")
+    def own_financial_profile(token: Token = None):
+        with transaction(engine) as db:
+            user = current_user(db, token)
+            day = today(db)
+            terms = db.get(FinanceCalendar, user.id)
+            events = list(profile_schedules(db, user.id))
+            executions = {
+                row.key: row for row in db.scalars(select(CalendarEntry).where(
+                    CalendarEntry.user_id == user.id, CalendarEntry.key.like("@profile:%"),
+                ))
+            }
+            return {
+                "today": day, "income": terms.income, "monthly_expenses": terms.monthly_expenses,
+                "obligations_complete": terms.obligations_complete,
+                "events": [event_row(row, day, executions.get(f"@profile:{row.id}:{row.day}")) for row in events],
+                "pending_obligations": [
+                    {"event_id": int(row.key.split(":")[1]), "kind": row.kind,
+                     "day": row.day, "amount": row.amount, "confirmed": row.confirmed}
+                    for row in sorted(executions.values(), key=lambda row: (row.day, row.key))
+                    if row.kind in ("expense", "debt") and not row.settled_on
+                ],
+            }
+
+    @app.put("/api/financial-profile")
+    def update_own_financial_profile(data: CalendarSettings, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            day = today(db)
+            update_terms(db.get(FinanceCalendar, user.id), data, day)
+            return {"known_on": db.get(FinanceCalendar, user.id).known_on}
+
+    @app.post("/api/financial-profile/events", status_code=201)
+    def create_profile_event(data: ProfilePayment, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            return idempotent(
+                db, user.id, key, ["profile_event", data.model_dump(mode="json")],
+                lambda: save_profile_event(db, db.get(Wallet, user.id), data, today(db)),
+            )
+
+    @app.put("/api/financial-profile/events/{event_id}")
+    def edit_profile_event(event_id: int, data: ProfilePayment, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            row = db.get(ProfileEvent, event_id)
+            if row is None or row.user_id != user.id:
+                raise HTTPException(404, "Событие календаря не найдено")
+            return save_profile_event(db, db.get(Wallet, user.id), data, today(db), row)
+
+    @app.post("/api/financial-profile/obligations/{event_id}/{due}/pay")
+    def pay_profile_obligation(event_id: int, due: date, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            day = today(db)
+            entry = db.get(CalendarEntry, (user.id, f"@profile:{event_id}:{due}"))
+            if entry is None or entry.day > day or entry.kind not in ("expense", "debt"):
+                raise HTTPException(404, "Обязательство не найдено")
+
+            def execute():
+                if entry.settled_on:
+                    return {"paid": 0}
+                wallet = db.get(Wallet, user.id)
+                post(db, wallet, -entry.amount, "living" if entry.kind == "expense" else "external_debt", day)
+                entry.settled_on = day
+                return {"paid": entry.amount}
+
+            return idempotent(db, user.id, key, ["pay_obligation", event_id, due.isoformat()], execute)
 
     @app.post("/api/wallet/top-up")
     def topup(data: TopUp, key: Key, token: Token = None):
@@ -591,7 +745,7 @@ def create_app(url=None):
     @app.post("/api/admin/advance")
     def advance_week(key: Key, tasks: BackgroundTasks, token: Token = None):
         with transaction(engine, write=True) as db:
-            # Any signed-in user may move the shared virtual clock: it is a study demo.
+            # The sandbox keeps its existing shared-clock access policy.
             viewer = current_user(db, token)
             result = idempotent(db, viewer.id, key, ["advance"], lambda: advance(db))
             tasks.add_task(enrich_notices, engine, result["notices"])
@@ -626,9 +780,7 @@ def create_app(url=None):
             calendar = db.get(FinanceCalendar, user_id)
             if calendar is None:
                 raise HTTPException(404, "Финансовый профиль не найден")
-            for name, value in data.model_dump().items():
-                setattr(calendar, name, value)
-            calendar.known_on = today(db)
+            update_terms(calendar, data, today(db))
             return {"known_on": calendar.known_on}
 
     @app.post("/api/admin/users/{user_id}/calendar/entries", status_code=201)

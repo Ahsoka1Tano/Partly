@@ -1,8 +1,15 @@
+from calendar import monthrange
 from datetime import timedelta
 
 from sqlalchemy import or_, select
 
-from .models import CalendarEntry, CashObservation, FinanceCalendar, Wallet
+from .models import (
+    CalendarEntry,
+    CashObservation,
+    FinanceCalendar,
+    ProfileEvent,
+    Wallet,
+)
 from .risk import HISTORY_MINIMUM, HORIZON, CashEvent, HistoryDay, Profile, valid_money
 
 
@@ -45,6 +52,45 @@ def regular_flows(terms, day):
     return income, expense
 
 
+def profile_schedules(db, user_id):
+    return db.scalars(
+        select(ProfileEvent)
+        .where(ProfileEvent.user_id == user_id)
+        .order_by(
+            ProfileEvent.day,
+            ProfileEvent.id,
+        )
+    )
+
+
+def occurrences(schedules, start, end):
+    for row in schedules:
+        if row.status == "recorded":
+            continue
+        day = max(start, row.day)
+        while day <= end:
+            if (
+                day == row.day
+                or (row.frequency == "weekly" and (day - row.day).days % 7 == 0)
+                or (
+                    row.frequency == "monthly"
+                    and day.day == min(row.day.day, monthrange(day.year, day.month)[1])
+                )
+            ):
+                yield CalendarEntry(
+                    user_id=row.user_id,
+                    key=f"@profile:{row.id}:{day}",
+                    kind=row.kind,
+                    day=day,
+                    amount=row.amount,
+                    known_on=row.known_on,
+                    confirmed=row.status == "confirmed",
+                )
+            if row.frequency == "once":
+                break
+            day += timedelta(days=1)
+
+
 def record_discovered_expense(db, entry, as_of):
     observation = db.get(CashObservation, (entry.user_id, entry.day))
     if observation is None:
@@ -66,6 +112,7 @@ def risk_profile(db, wallet, as_of, installments):
     if terms is None or terms.known_on > as_of:
         return Profile(as_of, wallet.balance, None, overdue=active)
     end = as_of + timedelta(days=HORIZON)
+    schedules = list(profile_schedules(db, wallet.user_id))
     entries = db.scalars(
         select(CalendarEntry).where(
             CalendarEntry.user_id == wallet.user_id,
@@ -85,6 +132,17 @@ def risk_profile(db, wallet, as_of, installments):
         )
         for row in entries
     ]
+    events.extend(
+        CashEvent(
+            "entry:" + row.key,
+            row.kind,
+            row.day,
+            row.amount,
+            row.known_on,
+            row.confirmed,
+        )
+        for row in occurrences(schedules, as_of + timedelta(days=1), end)
+    )
     events.extend(
         CashEvent(f"bnpl:{row.id}", "debt", row.due, row.amount, as_of)
         for row in installments
@@ -114,10 +172,21 @@ def risk_profile(db, wallet, as_of, installments):
             >= as_of - timedelta(days=HISTORY_MINIMUM + HORIZON - 1),
         )
     )
+    monthly_expenses = terms.monthly_expenses
+    if monthly_expenses is not None:
+        monthly_expenses += sum(
+            (row.amount * 52 + 11) // 12 if row.frequency == "weekly" else row.amount
+            for row in schedules
+            if row.kind == "expense"
+            and row.status == "confirmed"
+            and row.known_on <= as_of
+            and row.day <= end
+            and row.frequency != "once"
+        )
     return Profile(
         as_of,
         wallet.balance,
-        terms.monthly_expenses,
+        monthly_expenses,
         terms.obligations_complete,
         terms.income is not None,
         active,

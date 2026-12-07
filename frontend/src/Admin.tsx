@@ -1,6 +1,7 @@
 import { CircleAlert, CircleCheck, FastForward, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Item, type Ledger, type Payment, type User } from './api'
+import { AvatarMark } from './ui'
 
 const fallbackLabels: Record<string, string> = {
   error: 'ошибка связи', numbers: 'изменены суммы', not_one_sentence: 'больше одного предложения', jargon: 'термины', length: 'длина', currency: 'убран знак ₽', meaning: 'потерян смысл',
@@ -163,7 +164,7 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
             {!data.notices.length && <p className="muted">Напоминаний пока нет.</p>}
           </section>
           <section className="card"><h2>Пользователи</h2>
-            {data.users.map((profile) => <div className="log-row" key={profile.id}><span className="avatar">{profile.name.slice(0, 1).toUpperCase()}</span>
+            {data.users.map((profile) => <div className="log-row" key={profile.id}><span className="avatar"><AvatarMark name={profile.name} /></span>
               <div><strong>{profile.name}, №{profile.id}</strong><small className="muted">{profile.is_admin ? 'Администратор' : profile.is_demo ? 'Демо-профиль' : profile.email}</small></div></div>)}
           </section>
           <section className="card span-2"><h2>Финансовые операции</h2>
