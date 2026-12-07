@@ -94,7 +94,7 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
             <div className="eval-grid" role="img" aria-label={`${data.evaluation.correct} верных решений из ${data.evaluation.total}`}>
               {Array.from({ length: data.evaluation.total }, (_, index) => <i key={index} className={index < data.evaluation.correct ? 'ok' : 'miss'} />)}
             </div>
-            <p className="muted fine">Учебные заявки из partly/reference_cases.csv, цель кейса не ниже 90%.</p>
+            <p className="muted fine">50 синтетических заявок с эталонными решениями. Цель кейса — не менее 90% совпадений.</p>
             <p className="eval-line"><strong>{data.evaluation.explained} из {data.evaluation.total}</strong> объяснений решения и лимита прошли проверку: одно предложение, точные суммы, без терминов.</p>
           </section>
 

@@ -352,7 +352,7 @@ export function App() {
         <section className="hero">
           <div className="hero-copy">
             <h1>Покупка сегодня, оплата в&nbsp;четыре шага</h1>
-            <p>Partly считает лимит по вашим доходам и расходам и одним предложением объясняет каждое решение. Деньги виртуальные, последствия видны заранее.</p>
+            <p>Partly рассчитывает лимит оплаты частями, объясняет решение и напоминает о платежах. Все средства и покупки в песочнице виртуальные.</p>
             <div className="hero-actions">
               <button className="button primary large" onClick={() => resetCatalog()}>Выбрать товар</button>
               {!user && <button className="button ghost large" onClick={() => setModal('account')}>Узнать свой лимит</button>}
@@ -590,7 +590,7 @@ export function App() {
 
     <footer className="footer"><div className="wrapper footer-inner">
       <span className="logo small"><Logo /></span>
-      <p>Учебный сервис команды «6 Колец» по кейсу Сбера. Все деньги и покупки виртуальные.</p>
+      <p>Прототип сервиса оплаты частями команды «6 Колец» по кейсу Сбера. Все средства и покупки в песочнице виртуальные.</p>
       <a className="link" href="#analytics">Как считается лимит</a>
     </div></footer>
 
