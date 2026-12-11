@@ -51,6 +51,135 @@ def calendar(admin, user_id, *, income=0, expenses=100, complete=True):
     return path
 
 
+def test_own_financial_profile_updates_forecast_without_spending_future_income(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    url = f"sqlite:///{tmp_path.as_posix()}/profile.sqlite3"
+    app = create_app(url)
+    with (
+        TestClient(app) as owner,
+        TestClient(app) as stranger,
+        TestClient(app) as admin,
+    ):
+        set_clock(url)
+        admin_login(admin)
+        first = owner.post("/api/auth/demo").json()
+        stranger.post("/api/auth/demo")
+        route = "/api/financial-profile"
+        assert owner.get(route).json()["today"] == "2026-12-01"
+        assert (
+            owner.put(
+                route,
+                json={
+                    "income": 0,
+                    "monthly_expenses": 100,
+                    "obligations_complete": True,
+                },
+            ).status_code
+            == 200
+        )
+        debt = {
+            "label": "Внешний долг",
+            "kind": "debt",
+            "day": "2026-12-04",
+            "amount": 400_000,
+            "frequency": "weekly",
+            "status": "confirmed",
+        }
+        added = action(owner, route + "/events", debt)
+        assert added.status_code == 201
+        event = route + "/events/" + str(added.json()["id"])
+        assert stranger.put(event, json=debt).status_code == 404
+        quote = owner.post("/api/quote", json={"product_ids": [1]}).json()
+        assert quote["forecast"]["days"][21]["debts"] == 1_200_000
+        assert quote["limit"] == 974_934
+        assert owner.put(event, json={**debt, "amount": 500_000}).status_code == 200
+        assert (
+            owner.get("/api/overview").json()["forecast"]["days"][21]["debts"]
+            == 1_500_000
+        )
+        gift = {
+            "label": "Подарок",
+            "kind": "additional",
+            "day": "2026-12-01",
+            "amount": 100_000,
+            "frequency": "once",
+            "status": "recorded",
+        }
+        key = str(uuid4())
+        received = action(owner, route + "/events", gift, key)
+        assert received.status_code == 201
+        assert action(owner, route + "/events", gift, key).json() == received.json()
+        cash = owner.get("/api/overview").json()
+        assert (
+            cash["balance"] == 2_600_000
+            and cash["forecast"]["days"][0]["additional"] == 0
+        )
+        assert action(owner, "/api/wallet/top-up", {"amount": 10_000}).status_code == 200
+        assert owner.get("/api/overview").json()["months"][0]["income"] == 2_600_000
+        assert (
+            owner.put(
+                route + "/events/" + str(received.json()["id"]), json=gift
+            ).status_code
+            == 409
+        )
+        assert action(admin, "/api/admin/advance", {}).status_code == 200
+        after = owner.get("/api/overview").json()
+        assert after["balance"] == 2_109_960
+        assert owner.put(event, json=debt).status_code == 422
+        assert owner.put(event, json={**debt, "day": "2026-12-11"}).status_code == 200
+        assert owner.get("/api/overview").json()["balance"] == 2_109_960
+        assert stranger.get(route).json()["events"] == []
+        assert first["id"] != stranger.get("/api/me").json()["id"]
+
+
+def test_unconfirmed_obligation_requires_review_and_can_be_paid_once(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    url = f"sqlite:///{tmp_path.as_posix()}/obligations.sqlite3"
+    app = create_app(url)
+    with (
+        TestClient(app) as owner,
+        TestClient(app) as stranger,
+        TestClient(app) as admin,
+    ):
+        set_clock(url)
+        admin_login(admin)
+        user = owner.post("/api/auth/demo").json()
+        stranger.post("/api/auth/demo")
+        calendar(admin, user["id"])
+        route = "/api/financial-profile"
+        result = action(
+            owner,
+            route + "/events",
+            {
+                "label": "Счёт",
+                "kind": "expense",
+                "day": "2026-12-03",
+                "amount": 1_000,
+                "frequency": "once",
+                "status": "planned",
+            },
+        )
+        assert result.status_code == 201
+        pay = route + f"/obligations/{result.json()['id']}/2026-12-03/pay"
+        assert (
+            owner.get("/api/overview").json()["forecast"]["reason"]
+            == "insufficient_data"
+        )
+        assert action(owner, pay, {}).status_code == 404
+        assert action(admin, "/api/admin/advance", {}).status_code == 200
+        assert owner.get(route).json()["pending_obligations"][0]["amount"] == 1_000
+        assert action(stranger, pay, {}).status_code == 404
+        assert action(owner, pay, {}).json() == {"paid": 1_000}
+        assert action(owner, pay, {}).json() == {"paid": 0}
+        overview = owner.get("/api/overview").json()
+        assert overview["balance"] == 2_498_960
+        assert overview["forecast"]["reason"] is None
+
+
 def test_catalog_adds_new_cards_once_to_an_existing_database(tmp_path):
     url = f"sqlite:///{tmp_path.as_posix()}/catalog.sqlite3"
     engine = build_engine(url)

@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from sqlalchemy import delete, select
 
 from .agents import REMINDER, classify_reminder
-from .calendar import regular_flows
+from .calendar import occurrences, regular_flows
 from .database import transaction
 from .finance import create_wallet, pay, post, today
 from .models import (
@@ -16,6 +16,7 @@ from .models import (
     Ledger,
     Notice,
     Order,
+    ProfileEvent,
     Quote,
     Rating,
     Selection,
@@ -132,6 +133,11 @@ def advance(db):
         )
     ):
         entries[entry.user_id].append(entry)
+    schedules = db.scalars(select(ProfileEvent).where(ProfileEvent.day <= day))
+    for entry in occurrences(schedules, start + timedelta(days=1), day):
+        if entry.confirmed or entry.kind in ("expense", "debt"):
+            db.add(entry)
+            entries[entry.user_id].append(entry)
     for offset in range(1, 8):
         current = start + timedelta(days=offset)
         held = {
@@ -213,6 +219,7 @@ def reset_demo(db, user: User):
         Selection,
         CashObservation,
         CalendarEntry,
+        ProfileEvent,
         FinanceCalendar,
     ):
         db.execute(delete(model).where(model.user_id == user.id))

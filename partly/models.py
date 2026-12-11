@@ -64,6 +64,19 @@ class CalendarEntry(Base):
     settled_on: Mapped[date | None]
 
 
+class ProfileEvent(Base):
+    __tablename__ = "profile_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    label: Mapped[str]
+    kind: Mapped[str]
+    day: Mapped[date]
+    amount: Mapped[int]
+    frequency: Mapped[str]
+    status: Mapped[str]
+    known_on: Mapped[date]
+
+
 class CashObservation(Base):
     __tablename__ = "cash_observations"
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)

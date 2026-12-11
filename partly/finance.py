@@ -206,7 +206,7 @@ def overview(db, user):
     totals = {}
     categories = {}
     for row in transactions:
-        if row.kind == "savings":
+        if row.kind in ("savings", "topup"):
             continue
         month = row.day.isoformat()[:7]
         bucket = totals.setdefault(month, {"month": month, "income": 0, "expenses": 0})

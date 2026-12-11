@@ -1,20 +1,33 @@
-import { X } from 'lucide-react'
-import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
+import { Package, UserRound, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { day, money, type Overview, type Payment, type Product } from './api'
 
 export const statusLabels: Record<Payment['status'], string> = { paid: 'Оплачен', overdue: 'Просрочен', upcoming: 'Предстоит' }
 
 export function ProductImage({ product, className = '' }: { product: Pick<Product, 'image' | 'name' | 'card'>; className?: string }) {
-  if (product.card) {
-    return <img className={`product-image collection-image ${className}`} src={product.card.image_url} alt={product.name} loading="lazy" decoding="async" width={1024} height={1024} />
+  const [unavailable, setUnavailable] = useState('')
+  const image = product.card?.image_url
+  if (image && unavailable !== image) {
+    return <img className={`product-image collection-image ${className}`} src={image} alt={product.name} loading="lazy" decoding="async" width={1024} height={1024}
+      onError={() => setUnavailable(image)} />
+  }
+  if (product.card || !Number.isInteger(product.image) || product.image < 0 || product.image > 15) {
+    return <div className={`product-image image-fallback ${className}`} role="img" aria-label={product.name}><Package size={28} aria-hidden="true" /></div>
   }
   const position = `${(product.image % 4) * 100 / 3}% ${Math.floor(product.image / 4) * 100 / 3}%`
   return <div className={`product-image ${className}`} role="img" aria-label={product.name} style={{ backgroundPosition: position }} />
 }
 
+export function AvatarMark({ name }: { name: string }) {
+  const first = Array.from(name.trim())[0]
+  return first && /^[a-zа-яё0-9]$/iu.test(first)
+    ? <span aria-hidden="true">{first.toUpperCase()}</span>
+    : <UserRound size={20} aria-hidden="true" />
+}
+
 export const addDays = (iso: string, days: number) => {
-  const date = new Date(iso + 'T12:00:00')
-  date.setDate(date.getDate() + days)
+  const date = new Date(iso + 'T00:00:00Z')
+  date.setUTCDate(date.getUTCDate() + days)
   return date.toISOString().slice(0, 10)
 }
 export const shortDay = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }).replace('.', '')
@@ -37,10 +50,11 @@ export function Ribbon({ parts, size = 'md', animate = false, label }: { parts: 
 }
 
 export function Modal({ title, children, close, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
+  const heading = useId()
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current?.showModal() }, [])
-  return <dialog ref={ref} className={`modal ${wide ? 'modal-wide' : ''}`} onCancel={close}>
-    <div className="modal-head"><h2>{title}</h2><button className="icon" aria-label="Закрыть" onClick={close}><X size={20} /></button></div>
+  return <dialog ref={ref} aria-labelledby={heading} className={`modal ${wide ? 'modal-wide' : ''}`} onCancel={(event) => { event.preventDefault(); close() }}>
+    <div className="modal-head"><h2 id={heading}>{title}</h2><button className="icon" aria-label="Закрыть" onClick={close}><X size={20} /></button></div>
     {children}
   </dialog>
 }

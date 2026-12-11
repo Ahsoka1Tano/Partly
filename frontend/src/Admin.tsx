@@ -1,6 +1,7 @@
 import { CircleAlert, CircleCheck, FastForward, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Item, type Ledger, type Payment, type User } from './api'
+import { AvatarMark } from './ui'
 
 const fallbackLabels: Record<string, string> = {
   error: 'ошибка связи', numbers: 'изменены суммы', not_one_sentence: 'больше одного предложения', jargon: 'термины', length: 'длина', currency: 'убран знак ₽', meaning: 'потерян смысл',
@@ -94,7 +95,7 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
             <div className="eval-grid" role="img" aria-label={`${data.evaluation.correct} верных решений из ${data.evaluation.total}`}>
               {Array.from({ length: data.evaluation.total }, (_, index) => <i key={index} className={index < data.evaluation.correct ? 'ok' : 'miss'} />)}
             </div>
-            <p className="muted fine">Учебные заявки из partly/reference_cases.csv, цель кейса не ниже 90%.</p>
+            <p className="muted fine">50 синтетических заявок с эталонными решениями. Цель кейса — не менее 90% совпадений.</p>
             <p className="eval-line"><strong>{data.evaluation.explained} из {data.evaluation.total}</strong> объяснений решения и лимита прошли проверку: одно предложение, точные суммы, без терминов.</p>
           </section>
 
@@ -163,7 +164,7 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
             {!data.notices.length && <p className="muted">Напоминаний пока нет.</p>}
           </section>
           <section className="card"><h2>Пользователи</h2>
-            {data.users.map((profile) => <div className="log-row" key={profile.id}><span className="avatar">{profile.name.slice(0, 1).toUpperCase()}</span>
+            {data.users.map((profile) => <div className="log-row" key={profile.id}><span className="avatar"><AvatarMark name={profile.name} /></span>
               <div><strong>{profile.name}, №{profile.id}</strong><small className="muted">{profile.is_admin ? 'Администратор' : profile.is_demo ? 'Демо-профиль' : profile.email}</small></div></div>)}
           </section>
           <section className="card span-2"><h2>Финансовые операции</h2>
