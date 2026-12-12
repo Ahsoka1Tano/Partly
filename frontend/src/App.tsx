@@ -4,7 +4,7 @@ import {
   Send, ShoppingBag, SlidersHorizontal, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
+import { api, ApiError, createIdempotentPost, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
 import { Admin } from './Admin'
 import { Categories, diverseProducts } from './Categories'
 import { FinancialProfile } from './FinancialProfile'
@@ -85,7 +85,7 @@ export function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
-  const operation = useRef<{ fingerprint: string; key: string } | null>(null)
+  const [mutate] = useState(() => createIdempotentPost())
   const isPending = useRef(false)
 
   async function refresh() {
@@ -94,11 +94,20 @@ export function App() {
     setSelections(selected)
   }
 
+  function showPage(nextPage: string) {
+    setPage(nextPage)
+    setCategoriesOpen(false)
+    window.scrollTo(0, 0)
+  }
+
   const signedIn = useRef(false)
   signedIn.current = user !== null
   useEffect(() => {
     // Virtual time can move on the server (admin panel), so each navigation pulls fresh balances.
-    const update = () => { setPage(currentPage()); setCategoriesOpen(false); window.scrollTo(0, 0); if (signedIn.current) void refresh().catch(() => undefined) }
+    const update = () => {
+      showPage(currentPage())
+      if (signedIn.current) void refresh().catch(() => undefined)
+    }
     window.addEventListener('hashchange', update)
     return () => window.removeEventListener('hashchange', update)
   }, [])
@@ -152,19 +161,6 @@ export function App() {
     else setModal('account')
   }
 
-  async function mutate<T>(path: string, data?: unknown) {
-    const fingerprint = JSON.stringify([path, data])
-    if (operation.current?.fingerprint !== fingerprint) operation.current = { fingerprint, key: crypto.randomUUID() }
-    try {
-      const result = await api<T>(path, 'POST', data, operation.current.key)
-      operation.current = null
-      return result
-    } catch (problem) {
-      if (problem instanceof ApiError && problem.status < 500) operation.current = null
-      throw problem
-    }
-  }
-
   async function toggle(kind: keyof Selections, product: Product) {
     requireUser(() => void run(async () => {
       const selected = !selections[kind].includes(product.id)
@@ -196,7 +192,12 @@ export function App() {
       if (!result.approved && result.decision) { setDecision(result.decision); return }
       setModal(null)
       setMessage(method === 'bnpl' ? 'Покупка оформлена частями. Первый платёж уже списан.' : 'Покупка оплачена')
-      go(method === 'bnpl' ? 'installments' : 'orders')
+      const nextPage = method === 'bnpl' ? 'installments' : 'orders'
+      if (currentPage() !== nextPage) {
+        // pushState preserves Back/Forward without a second refresh via hashchange.
+        window.history.pushState(null, '', '#' + nextPage)
+        showPage(nextPage)
+      }
       await refresh()
     })
   }

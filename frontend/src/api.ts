@@ -41,6 +41,29 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, key?:
   return data as T
 }
 
+export function createIdempotentPost({ keepKeyOnClientError = false } = {}) {
+  let operation: { fingerprint: string; key: string } | null = null
+
+  return async function post<T>(path: string, body?: unknown): Promise<T> {
+    const fingerprint = JSON.stringify([path, body])
+    if (operation?.fingerprint !== fingerprint) {
+      operation = { fingerprint, key: crypto.randomUUID() }
+    }
+    const current = operation
+
+    try {
+      const result = await api<T>(path, 'POST', body, current.key)
+      if (operation === current) operation = null
+      return result
+    } catch (problem) {
+      if (operation === current && !keepKeyOnClientError && problem instanceof ApiError && problem.status < 500) {
+        operation = null
+      }
+      throw problem
+    }
+  }
+}
+
 const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', minimumFractionDigits: 0 })
 const rublesWithKopecks = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' })
 export const money = (kopecks: number) => (kopecks % 100 ? rublesWithKopecks : rubles).format(kopecks / 100)

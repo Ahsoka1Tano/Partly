@@ -1,6 +1,6 @@
 import { CircleAlert, CircleCheck, FastForward, RefreshCw, Rewind } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Item, type Ledger, type Payment, type User } from './api'
+import { api, createIdempotentPost, day, ledgerLabels, mode, money, type Decision, type Item, type Ledger, type Payment, type User } from './api'
 import { AvatarMark } from './ui'
 
 const fallbackLabels: Record<string, string> = {
@@ -27,7 +27,7 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
-  const operation = useRef<{ fingerprint: string; key: string } | null>(null)
+  const [post] = useState(() => createIdempotentPost())
   const locked = useRef(false)
 
   async function load() { setData(await api<AdminData>('/admin')) }
@@ -41,16 +41,12 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
     setSuccess('')
     try {
       if (path) {
-        const fingerprint = JSON.stringify([path, payload])
-        if (operation.current?.fingerprint !== fingerprint) operation.current = { fingerprint, key: crypto.randomUUID() }
-        await api(path, 'POST', payload, operation.current.key)
-        operation.current = null
+        await post(path, payload)
         setSuccess(done)
         changed()
       }
       await load()
     } catch (problem) {
-      if (problem instanceof ApiError && problem.status < 500) operation.current = null
       setError(problem instanceof Error ? problem.message : 'Не удалось обработать событие')
     } finally { locked.current = false; setPending(false) }
   }

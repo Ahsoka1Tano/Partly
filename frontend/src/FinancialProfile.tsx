@@ -1,6 +1,6 @@
 import { CalendarDays, Pencil, Plus } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, day, money } from './api'
+import { useEffect, useState, type FormEvent } from 'react'
+import { api, createIdempotentPost, day, money } from './api'
 import { addDays, Modal } from './ui'
 
 const route = '/financial-profile'
@@ -78,7 +78,7 @@ export function FinancialProfile({ today, refreshed }: { today: string; refreshe
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const operation = useRef<{ fingerprint: string; key: string } | null>(null)
+  const [postEvent] = useState(() => createIdempotentPost({ keepKeyOnClientError: true }))
 
   useEffect(() => {
     let active = true
@@ -114,10 +114,7 @@ export function FinancialProfile({ today, refreshed }: { today: string; refreshe
     return save(async () => {
       const payload = { ...Object.fromEntries(form), amount: kopecks(form.get('amount')) }
       if (editingEvent) return api(route + '/events/' + editingEvent.id, 'PUT', payload)
-      const fingerprint = JSON.stringify(payload)
-      if (operation.current?.fingerprint !== fingerprint) operation.current = { fingerprint, key: crypto.randomUUID() }
-      await api(route + '/events', 'POST', payload, operation.current.key)
-      operation.current = null
+      return postEvent(route + '/events', payload)
     })
   }
 
