@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, FastForward, RefreshCw } from 'lucide-react'
+import { CircleAlert, CircleCheck, FastForward, RefreshCw, Rewind } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, day, ledgerLabels, mode, money, type Decision, type Item, type Ledger, type Payment, type User } from './api'
 import { AvatarMark } from './ui'
@@ -9,7 +9,7 @@ const fallbackLabels: Record<string, string> = {
 const plural = (count: number) => count % 10 === 1 && count % 100 !== 11 ? 'оценка' : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'оценки' : 'оценок'
 
 type AdminData = {
-  today: string; users: User[]; active: number; overdue: number
+  today: string; rewind_unavailable: string | null; users: User[]; active: number; overdue: number
   evaluation: { correct: number; explained: number; total: number }
   ratings: { count: number; average: number | null; distribution: number[] }
   agents: { sources: Record<string, number>; fallbacks: Record<string, number> }
@@ -79,8 +79,12 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
             <span className="clock-label">Виртуальная дата</span>
             <strong className="clock-date">{day(data.today)}</strong>
             <p>Переход на неделю вперёд проводит автоплатежи, отмечает просрочки и отправляет напоминания. Время общее для всех пользователей Partly.</p>
+            {data.rewind_unavailable && <p className="fine">{data.rewind_unavailable}</p>}
           </div>
-          <button className="button primary large" onClick={() => void execute('/admin/advance', undefined, 'Неделя прошла')} disabled={pending}><FastForward size={19} />Следующая неделя</button>
+          <div className="row-actions clock-actions">
+            <button className="button ghost large" onClick={() => void execute('/admin/rewind', { today: data.today }, 'Неделя отмотана')} disabled={pending || Boolean(data.rewind_unavailable)}><Rewind size={19} />Предыдущая неделя</button>
+            <button className="button primary large" onClick={() => void execute('/admin/advance', undefined, 'Неделя прошла')} disabled={pending}><FastForward size={19} />Следующая неделя</button>
+          </div>
           <dl className="clock-stats">
             <div><dt>Активные рассрочки</dt><dd>{data.active}</dd></div>
             <div className={data.overdue ? 'alert' : ''}><dt>Просроченные платежи</dt><dd>{data.overdue}</dd></div>

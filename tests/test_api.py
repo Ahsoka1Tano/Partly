@@ -516,6 +516,80 @@ def test_calendar_executes_income_expenses_and_debts_before_bnpl(tmp_path, monke
         assert product in late["text"] and "2\u00a0122,50\u00a0₽" in late["text"]
 
 
+def test_rewind_restores_financial_state_and_allows_replay(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    url = f"sqlite:///{tmp_path.as_posix()}/rewind.sqlite3"
+    app = create_app(url)
+    with TestClient(app) as buyer, TestClient(app) as late_buyer, TestClient(app) as guest:
+        set_clock(url)
+        buyer.post("/api/auth/demo")
+        late_account = late_buyer.post("/api/auth/demo").json()
+        for client in (buyer, late_buyer):
+            assert client.put("/api/financial-profile", json={
+                "income": 0, "monthly_expenses": 100, "obligations_complete": True,
+            }).status_code == 200
+            assert action(client, "/api/checkout", {
+                "product_ids": [1], "method": "bnpl",
+            }).json()["approved"]
+        assert action(late_buyer, f"/api/admin/users/{late_account['id']}/event", {
+            "kind": "drain",
+        }).status_code == 200
+        assert action(buyer, "/api/financial-profile/events", {
+            "label": "Плановый платёж", "kind": "debt", "day": "2026-12-05",
+            "amount": 10_000, "frequency": "weekly", "status": "confirmed",
+        }).status_code == 201
+        before = buyer.get("/api/overview").json()
+        late_before = late_buyer.get("/api/overview").json()
+        profile_before = buyer.get("/api/financial-profile").json()
+        rewind_path = "/api/admin/rewind"
+        start = {"today": "2026-12-01"}
+        first_week = {"today": "2026-12-08"}
+        second_week = {"today": "2026-12-15"}
+        assert action(guest, rewind_path, start).status_code == 401
+        assert action(buyer, rewind_path, start).status_code == 409
+
+        assert action(buyer, "/api/admin/advance", {}).json() == first_week
+        advanced = buyer.get("/api/overview").json()
+        late_advanced = late_buyer.get("/api/overview").json()
+        assert advanced["payments"][1]["status"] == "paid"
+        assert any(row["kind"] == "external_debt" for row in advanced["transactions"])
+        assert late_advanced["payments"][1]["status"] == "overdue"
+        assert any(row["kind"] == "overdue" for row in late_advanced["notices"])
+        assert buyer.get("/api/admin").json()["rewind_unavailable"] is None
+        assert action(buyer, "/api/admin/advance", {}).json() == second_week
+
+        assert action(buyer, rewind_path, first_week).status_code == 409
+        assert action(buyer, rewind_path, second_week).json() == first_week
+        assert buyer.get("/api/overview").json() == advanced
+        key = str(uuid4())
+        assert action(buyer, rewind_path, first_week, key).json() == start
+        assert action(buyer, rewind_path, first_week, key).json() == start
+        assert buyer.get("/api/overview").json() == before
+        assert late_buyer.get("/api/overview").json() == late_before
+        assert buyer.get("/api/financial-profile").json() == profile_before
+        assert buyer.get("/api/admin").json()["rewind_unavailable"]
+
+        assert action(buyer, "/api/admin/advance", {}).json() == first_week
+        replay = buyer.get("/api/overview").json()
+        assert replay["balance"] == advanced["balance"]
+        assert replay["payments"] == advanced["payments"]
+        assert replay["transactions"] == advanced["transactions"]
+
+
+def test_rewind_preserves_financial_changes_after_advancing(tmp_path):
+    url = f"sqlite:///{tmp_path.as_posix()}/rewind-conflict.sqlite3"
+    with TestClient(create_app(url)) as user:
+        set_clock(url)
+        user.post("/api/auth/demo")
+        week = action(user, "/api/admin/advance", {}).json()
+        assert action(user, "/api/wallet/top-up", {"amount": 100_000}).status_code == 200
+        before = user.get("/api/overview").json()
+        response = action(user, "/api/admin/rewind", week)
+        assert response.status_code == 409
+        assert response.json()["detail"] == user.get("/api/admin").json()["rewind_unavailable"]
+        assert user.get("/api/overview").json() == before
+
+
 def test_concurrent_distinct_checkouts_share_one_budget(tmp_path, monkeypatch):
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
     url = f"sqlite:///{tmp_path.as_posix()}/concurrency.sqlite3"

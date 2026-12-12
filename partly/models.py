@@ -190,6 +190,13 @@ class Clock(Base):
     today: Mapped[date]
 
 
+class SimulationWeek(Base):
+    __tablename__ = "simulation_weeks"
+    day: Mapped[date] = mapped_column(primary_key=True)
+    last_ledger_id: Mapped[int]
+    generated_entries: Mapped[list[tuple[int, str]]] = mapped_column(JSON)
+
+
 class Operation(Base):
     __tablename__ = "operations"
     user_id: Mapped[int] = mapped_column(primary_key=True)

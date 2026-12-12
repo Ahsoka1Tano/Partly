@@ -53,7 +53,14 @@ from .models import (
     Wallet,
 )
 from .risk import DEFAULT_RULES, MAX_MONEY, FlowKind, valid_money
-from .simulation import advance, balance_event, enrich_notices, reset_demo
+from .simulation import (
+    advance,
+    balance_event,
+    enrich_notices,
+    reset_demo,
+    rewind,
+    rewind_unavailable,
+)
 from .telegram import configured_bot, pairing_link
 
 load_dotenv()
@@ -61,6 +68,10 @@ load_dotenv()
 Token = Annotated[str | None, Cookie(alias=COOKIE)]
 Key = Annotated[str, Header(alias="Idempotency-Key", min_length=16, max_length=80)]
 Amount = Annotated[int, Field(gt=0, le=100_000_000, strict=True)]
+
+
+class RewindRequest(BaseModel):
+    today: date
 
 
 class Credentials(BaseModel):
@@ -544,6 +555,10 @@ def create_app(url=None):
             "total": total,
         }
         with transaction(engine, write=True) as db:
+            if today(db) < day:
+                raise HTTPException(
+                    409, "Виртуальная дата изменилась. Рассчитайте покупку заново."
+                )
             row = Quote(user_id=user_id, day=day, decision=result)
             db.add(row)
             db.flush()
@@ -677,8 +692,10 @@ def create_app(url=None):
                 .order_by(Order.id.desc())
                 .limit(100)
             )
+            day = today(db)
             return {
-                "today": today(db),
+                "today": day,
+                "rewind_unavailable": rewind_unavailable(db, day),
                 "users": [
                     user_row(u)
                     for u in db.scalars(own(select(User), User.id).order_by(User.id.desc()))
@@ -750,6 +767,18 @@ def create_app(url=None):
             result = idempotent(db, viewer.id, key, ["advance"], lambda: advance(db))
             tasks.add_task(enrich_notices, engine, result["notices"])
             return {"today": result["today"]}
+
+    @app.post("/api/admin/rewind")
+    def rewind_week(data: RewindRequest, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            viewer = current_user(db, token)
+            return idempotent(
+                db,
+                viewer.id,
+                key,
+                ["rewind", data.today.isoformat()],
+                lambda: rewind(db, data.today),
+            )
 
     @app.post("/api/admin/users/{user_id}/event")
     def simulate(user_id: int, data: SimulationEvent, key: Key, token: Token = None):

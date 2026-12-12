@@ -1,7 +1,8 @@
 import asyncio
 from datetime import date, timedelta
 
-from sqlalchemy import delete, select
+from fastapi import HTTPException
+from sqlalchemy import delete, exists, func, or_, select, tuple_, update
 
 from .agents import REMINDER, classify_reminder
 from .calendar import occurrences, regular_flows
@@ -20,14 +21,17 @@ from .models import (
     Quote,
     Rating,
     Selection,
+    SimulationWeek,
     User,
     Wallet,
 )
 from .risk import valid_money
 from .telegram import configured_bot, send_notice
 
+WEEK = timedelta(days=7)
 
-def run_day(db, wallet, terms, day, entries):
+
+def run_day(db, wallet, terms, day, entries, generated):
     income, expense = regular_flows(terms, day)
     due = [
         row
@@ -66,6 +70,7 @@ def run_day(db, wallet, terms, day, entries):
         db.add(regular)
         entries.append(regular)
         due.append(regular)
+        generated.append(regular)
     held = 0
     for row in sorted(due, key=lambda entry: (entry.day, entry.key)):
         if row.kind not in ("expense", "debt") or not row.confirmed:
@@ -117,11 +122,11 @@ def product_label(order):
 
 def advance(db):
     start = today(db)
-    day = start + timedelta(days=7)
+    day = start + WEEK
     pending = db.execute(
         select(Installment, Order)
         .join(Order)
-        .where(Installment.paid.is_(None), Installment.due <= day + timedelta(days=7))
+        .where(Installment.paid.is_(None), Installment.due <= day + WEEK)
         .order_by(Installment.due, Installment.id)
     ).all()
     wallets = list(db.scalars(select(Wallet).order_by(Wallet.user_id)))
@@ -134,15 +139,22 @@ def advance(db):
     ):
         entries[entry.user_id].append(entry)
     schedules = db.scalars(select(ProfileEvent).where(ProfileEvent.day <= day))
+    generated = []
     for entry in occurrences(schedules, start + timedelta(days=1), day):
         if entry.confirmed or entry.kind in ("expense", "debt"):
             db.add(entry)
             entries[entry.user_id].append(entry)
-    for offset in range(1, 8):
+            generated.append(entry)
+    for offset in range(1, WEEK.days + 1):
         current = start + timedelta(days=offset)
         held = {
             wallet.user_id: run_day(
-                db, wallet, calendars[wallet.user_id], current, entries[wallet.user_id]
+                db,
+                wallet,
+                calendars[wallet.user_id],
+                current,
+                entries[wallet.user_id],
+                generated,
             )
             for wallet in wallets
             if wallet.user_id in calendars
@@ -187,7 +199,77 @@ def advance(db):
         db.add(row)
         db.flush()
         notices.append({"id": row.id, **facts, "due": payment.due.isoformat()})
+    db.add(
+        SimulationWeek(
+            day=day,
+            last_ledger_id=db.scalar(select(func.max(Ledger.id))) or 0,
+            generated_entries=[(entry.user_id, entry.key) for entry in generated],
+        )
+    )
     return {"today": day.isoformat(), "notices": notices}
+
+
+def rewind_unavailable(db, day):
+    week = db.get(SimulationWeek, day)
+    if week is None:
+        return "Отмотать можно только недели, пройденные после обновления."
+
+    start = day - WEEK
+    # User actions use the current virtual date. The last ledger ID distinguishes
+    # manual payments and postings from automatic ones on the same day.
+    changed = db.scalar(
+        select(
+            or_(
+                exists().where(Ledger.day > start, Ledger.id > week.last_ledger_id),
+                exists().where(FinanceCalendar.known_on > start),
+                exists().where(ProfileEvent.known_on > start),
+                exists().where(CalendarEntry.known_on > start),
+                exists().where(Quote.day > start),
+                exists().where(Rating.day > start),
+            )
+        )
+    )
+    if changed:
+        return "После перехода изменились финансовые данные. Эту неделю нельзя отмотать."
+    return None
+
+
+def rewind(db, expected_day):
+    clock = db.get(Clock, 1)
+    if clock.today != expected_day:
+        raise HTTPException(409, "Виртуальная дата уже изменилась. Обновите панель.")
+    if reason := rewind_unavailable(db, clock.today):
+        raise HTTPException(409, reason)
+
+    week = db.get(SimulationWeek, clock.today)
+    start = week.day - WEEK
+    posted = Ledger.day > start
+    amounts = db.execute(
+        select(Ledger.user_id, func.sum(Ledger.amount))
+        .where(posted)
+        .group_by(Ledger.user_id)
+    ).all()
+    for user_id, amount in amounts:
+        db.get(Wallet, user_id).balance -= amount
+    db.execute(delete(Ledger).where(posted))
+    db.execute(update(Installment).where(Installment.paid > start).values(paid=None))
+    db.execute(
+        update(Installment).where(Installment.failed_on > start).values(failed_on=None)
+    )
+    if week.generated_entries:
+        db.execute(
+            delete(CalendarEntry).where(
+                tuple_(CalendarEntry.user_id, CalendarEntry.key).in_(week.generated_entries)
+            )
+        )
+    db.execute(
+        update(CalendarEntry).where(CalendarEntry.settled_on > start).values(settled_on=None)
+    )
+    db.execute(delete(CashObservation).where(CashObservation.day > start))
+    db.execute(delete(Notice).where(Notice.day > start))
+    db.delete(week)
+    clock.today = start
+    return {"today": start.isoformat()}
 
 
 def enrich_notices(engine, notices):
