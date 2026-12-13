@@ -53,9 +53,16 @@ export function Modal({ title, children, close, wide = false }: { title: string;
   const heading = useId()
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current?.showModal() }, [])
-  return <dialog ref={ref} aria-labelledby={heading} className={`modal ${wide ? 'modal-wide' : ''}`} onCancel={(event) => { event.preventDefault(); close() }}>
+  return <dialog ref={ref} aria-labelledby={heading} className={`modal ${wide ? 'modal-wide' : ''}`}
+    onClick={event => {
+      if (event.target !== event.currentTarget) return
+      const bounds = event.currentTarget.getBoundingClientRect()
+      if (event.clientX < bounds.left || event.clientX >= bounds.right ||
+          event.clientY < bounds.top || event.clientY >= bounds.bottom) close()
+    }}
+    onCancel={(event) => { event.preventDefault(); close() }}>
     <div className="modal-head"><h2 id={heading}>{title}</h2><button className="icon" aria-label="Закрыть" onClick={close}><X size={20} /></button></div>
-    {children}
+    <div className="modal-body">{children}</div>
   </dialog>
 }
 

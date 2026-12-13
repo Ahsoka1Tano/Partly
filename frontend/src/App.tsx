@@ -118,16 +118,15 @@ export function App() {
     setSelections(selected)
   }
 
-  function markRead(id: number) {
-    return run(async () => {
-      await api('/notices/' + id + '/read', 'POST')
-      refreshVersion.current++
-      setOverview(current => current && ({
-        ...current,
-        notices: current.notices.map(item => item.id === id ? { ...item, read: true } : item),
-      }))
-    })
-  }
+  const [readThrough, setReadThrough] = useState(0)
+  const unreadNotices = overview?.notices.filter(item => !item.read && item.id > readThrough) ?? []
+  const newestUnread = unreadNotices[0]?.id
+  useEffect(() => {
+    if (page !== 'notices' || !newestUnread) return
+    void api('/notices/read?through=' + newestUnread, 'POST')
+      .then(() => setReadThrough(previous => Math.max(previous, newestUnread)))
+      .catch(() => setError('Не удалось отметить уведомления прочитанными. Откройте раздел ещё раз.'))
+  }, [page, newestUnread])
 
   function showPage(nextPage: string) {
     setPage(nextPage)
@@ -275,7 +274,7 @@ export function App() {
   const cart = products.filter((p) => selections.cart.includes(p.id))
   const selectedProduct = products.find((p) => page === 'product/' + p.id)
   const hasExpenses = overview && Object.values(overview.categories).some(amount => amount > 0)
-  const unread = overview?.notices.filter((notice) => !notice.read).length ?? 0
+  const unread = unreadNotices.length
   const protectedPage = ['orders', 'installments', 'payments', 'finance', 'settings', 'notices', 'cart', 'favorite'].includes(page)
   const heading = sections.find(([section]) => section === page)?.[1] ??
     ({ orders: 'Заказы', catalog: 'Каталог', notices: 'Уведомления', favorite: 'Избранное', cart: 'Корзина', settings: 'Профиль' } as Record<string, string>)[page]
@@ -531,10 +530,9 @@ export function App() {
         </div>}
 
         {overview && page === 'notices' && (overview.notices.length ? <div className="card">
-          {overview.notices.map((notice) => <div className={`notice ${notice.read ? '' : 'unread'}`} key={notice.id}>
+          {overview.notices.map((notice) => <div className={`notice ${notice.read || notice.id <= readThrough ? '' : 'unread'}`} key={notice.id}>
             <span className="notice-icon"><Bot size={19} /></span>
             <div><p>{notice.text}</p><small className="muted">{day(notice.day)}<span className={`source ${notice.mode}`}>{mode(notice.mode)}</span></small></div>
-            {!notice.read && <button className="link" disabled={pending} onClick={() => void markRead(notice.id)}>Прочитано</button>}
           </div>)}
         </div> : emptyState(Bell, 'Напоминания о платежах появятся здесь.')) }
 
@@ -563,7 +561,7 @@ export function App() {
             <a className="button ghost" href="#finance"><Wallet size={17} />Partly Финансы</a>
             <a className="button ghost" href="#admin"><SlidersHorizontal size={17} />Панель тестирования</a>
             <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
-              await api('/auth/logout', 'POST'); refreshVersion.current++; setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
+              await api('/auth/logout', 'POST'); refreshVersion.current++; setReadThrough(0); setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
             })}><LogOut size={17} />Выйти</button>
           </section>
         </div>}

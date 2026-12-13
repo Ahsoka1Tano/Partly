@@ -243,9 +243,13 @@ def test_catalog_adds_new_cards_once_to_an_existing_database(tmp_path):
 def test_installment_notifications(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     url = f"sqlite:///{tmp_path.as_posix()}/notices.sqlite3"
-    with TestClient(create_app(url)) as client:
+    app = create_app(url)
+    with TestClient(app) as client, TestClient(app) as other:
         set_clock(url)
         client.post("/api/auth/demo").raise_for_status()
+        read_path = "/api/notices/read"
+        assert other.post(read_path, params={"through": 1}).status_code == 401
+        other.post("/api/auth/demo").raise_for_status()
 
         def overview():
             return client.get("/api/overview").json()
@@ -264,6 +268,11 @@ def test_installment_notifications(tmp_path, monkeypatch):
         assert notices[0]["kind"] == "completed"
         assert "Sonic Studio" in notices[0]["text"]
         assert "полностью оплачена" in notices[0]["text"]
+        other.post(read_path, params={"through": notices[0]["id"]}).raise_for_status()
+        assert not any(n["read"] for n in overview()["notices"])
+        for _ in range(2):
+            client.post(read_path, params={"through": notices[1]["id"]}).raise_for_status()
+        assert [n["read"] for n in overview()["notices"]] == [False, True, True, True]
         action(client, "/api/admin/rewind", {"today": "2026-12-22"}).raise_for_status()
         assert len(overview()["notices"]) == 3
         payment = overview()["next_payment"]

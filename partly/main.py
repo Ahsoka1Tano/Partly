@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Cookie, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from .agents import UNDERWRITER
 from .auth import (
@@ -675,6 +675,17 @@ def create_app(url=None):
                 return {"paid": total, "balance": wallet.balance}
 
             return idempotent(db, user.id, key, ["repay", order_id], execute)
+
+    @app.post("/api/notices/read")
+    def read_notices(through: int, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            db.execute(
+                update(Notice)
+                .where(Notice.user_id == user.id, Notice.id <= through, Notice.read.is_(False))
+                .values(read=True)
+            )
+            return {"read": True}
 
     @app.post("/api/notices/{notice_id}/read")
     def read_notice(notice_id: int, token: Token = None):
