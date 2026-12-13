@@ -56,7 +56,9 @@ from .risk import DEFAULT_RULES, MAX_MONEY, FlowKind, valid_money
 from .simulation import (
     advance,
     balance_event,
+    completion_notices,
     enrich_notices,
+    payment_reminder,
     reset_demo,
     rewind,
     rewind_unavailable,
@@ -586,19 +588,34 @@ def create_app(url=None):
             return {"score": data.score}
 
     @app.post("/api/checkout")
-    def buy(data: Checkout, key: Key, token: Token = None):
+    def buy(data: Checkout, key: Key, tasks: BackgroundTasks, token: Token = None):
         with transaction(engine, write=True) as db:
             user = current_user(db, token)
+
+            def execute():
+                result = checkout(db, user.id, data.product_ids, data.method)
+                if result["approved"] and data.method == "bnpl":
+                    order = db.get(Order, result["order_id"])
+                    payment = db.scalar(
+                        select(Installment)
+                        .where(Installment.order_id == order.id, Installment.paid.is_(None))
+                        .order_by(Installment.number)
+                    )
+                    if payment:
+                        reminder = payment_reminder(db, order, payment, today(db))
+                        tasks.add_task(enrich_notices, engine, [reminder])
+                return result
+
             return idempotent(
                 db,
                 user.id,
                 key,
                 ["buy", data.method, data.product_ids],
-                lambda: checkout(db, user.id, data.product_ids, data.method),
+                execute,
             )
 
     @app.post("/api/payments/{payment_id}")
-    def pay_one(payment_id: int, key: Key, token: Token = None):
+    def pay_one(payment_id: int, key: Key, tasks: BackgroundTasks, token: Token = None):
         with transaction(engine, write=True) as db:
             user = current_user(db, token)
 
@@ -610,7 +627,12 @@ def create_app(url=None):
                 )
                 if not payment:
                     raise HTTPException(404, "Платёж не найден")
-                pay(db, db.get(Wallet, user.id), payment, today(db))
+                if payment.paid is None:
+                    pay(db, db.get(Wallet, user.id), payment, today(db))
+                    order = db.get(Order, payment.order_id)
+                    notices = completion_notices(db, order, payment)
+                    if notices:
+                        tasks.add_task(enrich_notices, engine, notices)
                 row = payment_row(payment)
                 return {
                     **row,
@@ -621,7 +643,7 @@ def create_app(url=None):
             return idempotent(db, user.id, key, ["pay", payment_id], execute)
 
     @app.post("/api/orders/{order_id}/repay")
-    def repay_order(order_id: int, key: Key, token: Token = None):
+    def repay_order(order_id: int, key: Key, tasks: BackgroundTasks, token: Token = None):
         with transaction(engine, write=True) as db:
             user = current_user(db, token)
 
@@ -647,6 +669,9 @@ def create_app(url=None):
                 day = today(db)
                 for payment in scheduled:
                     pay(db, wallet, payment, day)
+                if scheduled:
+                    notices = completion_notices(db, order, scheduled[-1])
+                    tasks.add_task(enrich_notices, engine, notices)
                 return {"paid": total, "balance": wallet.balance}
 
             return idempotent(db, user.id, key, ["repay", order_id], execute)

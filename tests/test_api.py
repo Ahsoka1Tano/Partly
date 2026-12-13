@@ -240,6 +240,38 @@ def test_catalog_adds_new_cards_once_to_an_existing_database(tmp_path):
         assert order.json()["approved"]
 
 
+def test_installment_notifications(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    url = f"sqlite:///{tmp_path.as_posix()}/notices.sqlite3"
+    with TestClient(create_app(url)) as client:
+        set_clock(url)
+        client.post("/api/auth/demo").raise_for_status()
+
+        def overview():
+            return client.get("/api/overview").json()
+
+        basket = {"product_ids": [1], "method": "bnpl"}
+        action(client, "/api/checkout", basket).raise_for_status()
+        for index in range(1, 4):
+            data = overview()
+            notices = data["notices"]
+            assert len(notices) == index
+            assert notices[0]["kind"] == "upcoming"
+            assert notices[0]["payment_id"] == data["payments"][index]["id"]
+            action(client, "/api/admin/advance", {}).raise_for_status()
+        notices = overview()["notices"]
+        assert len(notices) == 4
+        assert notices[0]["kind"] == "completed"
+        assert "Sonic Studio" in notices[0]["text"]
+        assert "полностью оплачена" in notices[0]["text"]
+        action(client, "/api/admin/rewind", {"today": "2026-12-22"}).raise_for_status()
+        assert len(overview()["notices"]) == 3
+        payment = overview()["next_payment"]
+        for path in (f"/api/payments/{payment['id']}", f"/api/orders/{payment['order_id']}/repay"):
+            action(client, path, {}).raise_for_status()
+        assert [n["kind"] for n in overview()["notices"]].count("completed") == 1
+
+
 def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
@@ -389,6 +421,7 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         current = user.get("/api/overview").json()
         assert current["balance"] == 363_250
         assert current["debt"] == 0
+        assert sum(n["kind"] == "completed" for n in current["notices"]) == 1
         assert current["limit"] == 272_313
         assert not current["profile"]["overdue"]
         assert current["forecast"]["reserved_expenses"] == 80
