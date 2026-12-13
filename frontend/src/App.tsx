@@ -265,9 +265,13 @@ export function App() {
   }
 
   const feed = useMemo(() => diverseProducts(products), [products])
-  const visible = feed.filter((p) => (!category || p.category === category)
-    && `${p.name} ${p.category} ${p.detail}`.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')))
-  if (sort !== 'popular') visible.sort((a, b) => sort === 'asc' ? a.price - b.price : b.price - a.price)
+  const visible = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase('ru')
+    const items = page === 'catalog' ? feed.filter(p => (!category || p.category === category)
+      && `${p.name} ${p.category} ${p.detail}`.toLocaleLowerCase('ru').includes(query)) : feed
+    if (sort === 'popular') return items
+    return [...items].sort((a, b) => sort === 'asc' ? a.price - b.price : b.price - a.price)
+  }, [feed, page, category, search, sort])
   const cart = products.filter((p) => selections.cart.includes(p.id))
   const selectedProduct = products.find((p) => page === 'product/' + p.id)
   const hasExpenses = overview && Object.values(overview.categories).some(amount => amount > 0)
@@ -402,10 +406,16 @@ export function App() {
             <h1 id="market-title">{page === 'home' ? 'Маркетплейс' : category || 'Все товары'}</h1>
             {page === 'catalog' && <p className="muted">{search ? `По запросу «${search}»: ` : ''}{visible.length} {plural(visible.length, 'товар', 'товара', 'товаров')}</p>}
           </div>
-          {page === 'catalog' && <label className="sort">Сортировка<select value={sort} onChange={(event) => setSort(event.target.value)}><option value="popular">По умолчанию</option><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option></select></label>}
+          <label className="sort">Сортировка
+            <select value={sort} onChange={(event) => setSort(event.target.value)}>
+              <option value="popular">По умолчанию</option>
+              <option value="asc">Сначала дешевле</option>
+              <option value="desc">Сначала дороже</option>
+            </select>
+          </label>
         </div>
         {page === 'catalog' && !visible.length && emptyState(Search, 'Ничего не нашлось. Попробуйте другое слово или выберите все товары.', { label: 'Показать все товары', onClick: () => resetCatalog() })}
-        <div className="products">{(page === 'home' ? feed : visible).map(productCard)}</div>
+        <div className="products">{visible.map(productCard)}</div>
       </section>}
 
       {selectedProduct && <>
