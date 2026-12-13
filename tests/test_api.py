@@ -17,6 +17,21 @@ def action(client, route, payload, key=None):
     )
 
 
+def test_demo_starts_with_available_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    url = f"sqlite:///{tmp_path.as_posix()}/demo.sqlite3"
+    with TestClient(create_app(url)) as client:
+        for start in (date(2026, 12, 1), date(2026, 12, 13), date(2027, 2, 15)):
+            set_clock(url, start)
+            client.post("/api/auth/demo").raise_for_status()
+            overview = client.get("/api/overview").json()
+            assert overview["balance"] == 2_500_000
+            assert overview["limit"] > 0
+            quote = client.post("/api/quote", json={"product_ids": [1]}).json()
+            assert quote["limit"] == overview["limit"]
+            assert quote["approved"]
+
+
 def admin_login(admin):
     assert (
         admin.post(
@@ -354,6 +369,8 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         assert action(admin, "/api/payments/" + str(late["id"]), {}).status_code == 404
         assert admin.post(f"/api/notices/{notice['id']}/read").status_code == 404
         assert user.post(f"/api/notices/{notice['id']}/read").json()["read"]
+        updated = user.get("/api/overview").json()["notices"]
+        assert next(n for n in updated if n["id"] == notice["id"])["read"]
         assert action(admin, "/api/admin/advance", {}).status_code == 200
         assert action(admin, "/api/admin/advance", {}).status_code == 200
         assert (

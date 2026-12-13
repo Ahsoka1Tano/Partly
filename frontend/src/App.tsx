@@ -8,7 +8,7 @@ import { api, ApiError, createIdempotentPost, day, ledgerLabels, mode, money, ty
 import { Admin } from './Admin'
 import { Categories, diverseProducts } from './Categories'
 import { FinancialProfile } from './FinancialProfile'
-import { addDays, AvatarMark, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
+import { addDays, AvatarMark, BudgetCalendar, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
 
 const emptySelections: Selections = { cart: [], favorite: [] }
 const sections = [
@@ -17,9 +17,10 @@ const sections = [
 ] as const
 const currentPage = () => {
   const hash = window.location.hash.slice(1)
+  if (!hash) window.history.replaceState(window.history.state, '', '#home')
   return hash === 'analytics' ? 'finance' : hash || 'home'
 }
-const go = (page: string) => { window.location.hash = page === 'home' ? '' : page }
+const go = (page: string) => { window.location.hash = page }
 const todayIso = () => new Date().toISOString().slice(0, 10)
 const plural = (n: number, one: string, few: string, many: string) => {
   const mod10 = n % 10, mod100 = n % 100
@@ -63,6 +64,26 @@ function AccountForm({ onUser, demo }: { onUser: (user: User) => Promise<void>; 
   </>
 }
 
+function History({ transactions }: Pick<Overview, 'transactions'>) {
+  const [open, setOpen] = useState(false)
+  const rows = (items: Overview['transactions']) => <div className="ledger">
+    {items.map(t => <div className="ledger-row" key={t.id}>
+      <span>{ledgerLabels[t.kind] ?? t.kind}</span><small className="muted">{day(t.day)}</small>
+      <strong className={t.amount > 0 ? 'plus' : ''}>{t.amount > 0 ? '+' : ''}{money(t.amount)}</strong>
+    </div>)}
+  </div>
+  return <section className="card span-2 history">
+    <div className="section-heading">
+      <h2>История операций</h2>
+      {transactions.length > 10 && <button className="link" onClick={() => setOpen(true)}>
+        Все операции ({transactions.length}) <ChevronRight size={16} />
+      </button>}
+    </div>
+    {transactions.length ? rows(transactions.slice(0, 10)) : <p className="muted">Операций пока нет.</p>}
+    {open && <Modal wide title="Все операции" close={() => setOpen(false)}>{rows(transactions)}</Modal>}
+  </section>
+}
+
 export function App() {
   const [page, setPage] = useState(currentPage)
   const [user, setUser] = useState<User | null>(null)
@@ -88,10 +109,24 @@ export function App() {
   const [mutate] = useState(() => createIdempotentPost())
   const isPending = useRef(false)
 
+  const refreshVersion = useRef(0)
   async function refresh() {
+    const version = ++refreshVersion.current
     const [data, selected] = await Promise.all([api<Overview>('/overview'), api<Selections>('/selections')])
+    if (version !== refreshVersion.current) return
     setOverview(data)
     setSelections(selected)
+  }
+
+  function markRead(id: number) {
+    return run(async () => {
+      await api('/notices/' + id + '/read', 'POST')
+      refreshVersion.current++
+      setOverview(current => current && ({
+        ...current,
+        notices: current.notices.map(item => item.id === id ? { ...item, read: true } : item),
+      }))
+    })
   }
 
   function showPage(nextPage: string) {
@@ -235,6 +270,7 @@ export function App() {
   if (sort !== 'popular') visible.sort((a, b) => sort === 'asc' ? a.price - b.price : b.price - a.price)
   const cart = products.filter((p) => selections.cart.includes(p.id))
   const selectedProduct = products.find((p) => page === 'product/' + p.id)
+  const hasExpenses = overview && Object.values(overview.categories).some(amount => amount > 0)
   const unread = overview?.notices.filter((notice) => !notice.read).length ?? 0
   const protectedPage = ['orders', 'installments', 'payments', 'finance', 'settings', 'notices', 'cart', 'favorite'].includes(page)
   const heading = sections.find(([section]) => section === page)?.[1] ??
@@ -367,7 +403,6 @@ export function App() {
             {page === 'catalog' && <p className="muted">{search ? `По запросу «${search}»: ` : ''}{visible.length} {plural(visible.length, 'товар', 'товара', 'товаров')}</p>}
           </div>
           {page === 'catalog' && <label className="sort">Сортировка<select value={sort} onChange={(event) => setSort(event.target.value)}><option value="popular">По умолчанию</option><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option></select></label>}
-          {page === 'home' && <button className="link" onClick={() => resetCatalog()}>Весь каталог <ChevronRight size={16} /></button>}
         </div>
         {page === 'catalog' && !visible.length && emptyState(Search, 'Ничего не нашлось. Попробуйте другое слово или выберите все товары.', { label: 'Показать все товары', onClick: () => resetCatalog() })}
         <div className="products">{(page === 'home' ? feed : visible).map(productCard)}</div>
@@ -409,7 +444,7 @@ export function App() {
           {overview && page === 'installments' && <p className="muted">Лимит для новых покупок {money(overview.limit)}</p>}
         </div>
         {!user && !loading && emptyState(UserRound, 'Войдите, чтобы открыть этот раздел.', { label: 'Войти', onClick: () => setModal('account') })}
-        {user && page === 'favorite' && <>{!selections.favorite.length && emptyState(Heart, 'Здесь появятся товары, отмеченные сердцем.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}<div className="products">{products.filter((p) => selections.favorite.includes(p.id)).map(productCard)}</div></>}
+        {user && page === 'favorite' && <>{!selections.favorite.length && emptyState(Heart, 'Здесь появятся товары, отмеченные сердцем.', { label: 'Начать покупки', onClick: () => resetCatalog() })}<div className="products">{products.filter((p) => selections.favorite.includes(p.id)).map(productCard)}</div></>}
         {user && page === 'cart' && <>{cart.length ? <div className="cart">
           <div className="card cart-list">{cart.map((p) => <div className="cart-row" key={p.id}>
             <ProductImage product={p} className="thumb large" />
@@ -424,7 +459,7 @@ export function App() {
             <p className="muted">Или 4 платежа по {money(Math.ceil(cart.reduce((sum, p) => sum + p.price, 0) / 4))}</p>
             <button className="button primary block large" onClick={() => checkout(cart)}>Оформить заказ</button>
           </aside>
-        </div> : emptyState(ShoppingBag, 'В корзине пока пусто.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}</>}
+        </div> : emptyState(ShoppingBag, 'В корзине пока пусто.', { label: 'Начать покупки', onClick: () => resetCatalog() })}</>}
 
         {overview && page === 'installments' && (() => {
           const plans = overview.orders.filter((o) => o.method === 'bnpl')
@@ -432,7 +467,7 @@ export function App() {
           return plans.length ? <>
             <div className="plans">{open.map(installmentCard)}</div>
             {closed.length > 0 && <><h2 className="subheading">Погашенные</h2><div className="plans">{closed.map(installmentCard)}</div></>}
-          </> : emptyState(Layers, 'Рассрочек пока нет. Выберите товар и оплатите его частями.', { label: 'Выбрать товар', onClick: () => resetCatalog() })
+          </> : emptyState(Layers, 'Рассрочек пока нет. Выберите товар и оплатите его частями.', { label: 'Начать покупки', onClick: () => resetCatalog() })
         })()}
 
         {overview && page === 'orders' && (overview.orders.length ? <div className="card">{overview.orders.map((order) => {
@@ -443,7 +478,7 @@ export function App() {
             <span className={`tag ${order.method}`}>{order.method === 'bnpl' ? 'Частями' : 'Сразу'}</span>
             <strong className="order-sum">{money(order.total)}</strong>
           </div>
-        })}</div> : emptyState(Package, 'Покупок пока нет.', { label: 'Открыть каталог', onClick: () => resetCatalog() }))}
+        })}</div> : emptyState(Package, 'Покупок пока нет.', { label: 'Начать покупки', onClick: () => resetCatalog() }))}
 
         {overview && page === 'payments' && (overview.payments.length ? <div className="timeline">
           {(['overdue', 'upcoming', 'paid'] as const).map((status) => {
@@ -455,7 +490,7 @@ export function App() {
               {rows.map((p) => paymentRow(p))}
             </section>
           })}
-        </div> : emptyState(CalendarClock, 'Платежей пока нет.', { label: 'Выбрать товар', onClick: () => resetCatalog() }))}
+        </div> : emptyState(CalendarClock, 'Платежей пока нет.', { label: 'Начать покупки', onClick: () => resetCatalog() }))}
 
         {overview && page === 'finance' && <div className="analytics">
           <section className="finance-summary span-2" aria-label="Мои финансы">
@@ -466,33 +501,30 @@ export function App() {
             <div className="finance-total"><span><Layers size={17} />Долг по рассрочкам</span><strong>{money(overview.debt)}</strong>
               <a className="link" href="#installments">Графики рассрочек</a></div>
           </section>
+          <BudgetCalendar key={overview.today} forecast={overview.forecast} />
           <FinancialProfile today={overview.today} refreshed={refresh} />
           {overview.next_payment && <section className="card span-2">
             <div className="section-heading"><h2>Ближайший платёж</h2><a className="link" href="#payments">Все платежи <ChevronRight size={16} /></a></div>
             {paymentRow(overview.next_payment)}
           </section>}
           <section className="card span-2"><div className="section-heading"><h2>Из чего состоит лимит</h2></div><LimitChain overview={overview} /></section>
-          <section className="card"><h2>Доходы и расходы</h2>{analyticsChart()}</section>
-          <section className="card"><h2>Куда уходят деньги</h2>
-            {Object.keys(overview.categories).length ? (() => {
-              const entries = Object.entries(overview.categories).sort((a, b) => b[1] - a[1])
-              const max = Math.max(1, ...entries.map(([, v]) => v))
-              return <ul className="bars">{entries.map(([name, value]) => <li key={name}><span>{name}</span><b>{money(value)}</b><i style={{ width: `${value / max * 100}%` }} /></li>)}</ul>
-            })() : <p className="muted">Расходов пока нет.</p>}
-          </section>
-          <section className="card span-2"><h2>История операций</h2>
-            {overview.transactions.length ? <div className="ledger">{overview.transactions.map((t) => <div className="ledger-row" key={t.id}>
-              <span>{ledgerLabels[t.kind] ?? t.kind}</span><small className="muted">{day(t.day)}</small>
-              <strong className={t.amount > 0 ? 'plus' : ''}>{t.amount > 0 ? '+' : ''}{money(t.amount)}</strong>
-            </div>)}</div> : <p className="muted">Операций пока нет.</p>}
-          </section>
+          <section className={hasExpenses ? 'card' : 'card span-2'}><h2>Доходы и расходы</h2>{analyticsChart()}</section>
+          {hasExpenses && <section className="card"><h2>Куда уходят деньги</h2>
+            <ul className="bars">{Object.entries(overview.categories)
+              .filter(([, value]) => value > 0)
+              .sort((a, b) => b[1] - a[1])
+              .map(([name, value], _, entries) => <li key={name}>
+                <span>{name}</span><b>{money(value)}</b><i style={{ width: `${value / entries[0][1] * 100}%` }} />
+              </li>)}</ul>
+          </section>}
+          <History transactions={overview.transactions} />
         </div>}
 
         {overview && page === 'notices' && (overview.notices.length ? <div className="card">
           {overview.notices.map((notice) => <div className={`notice ${notice.read ? '' : 'unread'}`} key={notice.id}>
             <span className="notice-icon"><Bot size={19} /></span>
             <div><p>{notice.text}</p><small className="muted">{day(notice.day)}<span className={`source ${notice.mode}`}>{mode(notice.mode)}</span></small></div>
-            {!notice.read && <button className="link" disabled={pending} onClick={() => void run(async () => { await api('/notices/' + notice.id + '/read', 'POST'); await refresh() })}>Прочитано</button>}
+            {!notice.read && <button className="link" disabled={pending} onClick={() => void markRead(notice.id)}>Прочитано</button>}
           </div>)}
         </div> : emptyState(Bell, 'Напоминания о платежах появятся здесь.')) }
 
@@ -521,7 +553,7 @@ export function App() {
             <a className="button ghost" href="#finance"><Wallet size={17} />Partly Финансы</a>
             <a className="button ghost" href="#admin"><SlidersHorizontal size={17} />Панель тестирования</a>
             <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
-              await api('/auth/logout', 'POST'); setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
+              await api('/auth/logout', 'POST'); refreshVersion.current++; setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
             })}><LogOut size={17} />Выйти</button>
           </section>
         </div>}
@@ -533,7 +565,7 @@ export function App() {
         {emptyState(SlidersHorizontal, 'Войдите, чтобы управлять временем и балансом.', { label: 'Войти', onClick: () => setModal('account') })}
       </>}
       {!loading && ((page.startsWith('product/') && !selectedProduct) || (!heading && !selectedProduct && !['home', 'admin'].includes(page))) &&
-        emptyState(Search, 'Такой страницы нет.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}
+        emptyState(Search, 'Такой страницы нет.', { label: 'Начать покупки', onClick: () => resetCatalog() })}
     </main>
 
     <footer className="footer"><div className="wrapper footer-inner">
