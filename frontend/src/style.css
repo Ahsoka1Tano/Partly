@@ -1,6 +1,8 @@
 /* Partly design tokens. Palette approved by the team: #EFFFEF, #2BCFAA, #3FB12B. */
 :root {
   --field: #EFFFEF;
+  --modal-tint: #0f2c1c 80%;
+  --category-tint: #10251c 27%;
   --paper: #FFFFFF;
   --leaf: #3FB12B;
   --leaf-hover: #4CC237;
@@ -37,6 +39,9 @@
 
 * { box-sizing: border-box; }
 html { scrollbar-gutter: stable; }
+/* Native backdrops stop at the reserved scrollbar gutter in Chromium. */
+html:has(.category-dialog[open]) { background-color: color-mix(in srgb, var(--category-tint), var(--field)); }
+html:has(.modal[open]) { background-color: color-mix(in srgb, var(--modal-tint), var(--field)); }
 @supports not (scrollbar-gutter: stable) {
   html { overflow-y: scroll; }
 }
@@ -101,7 +106,7 @@ small { font-size: 13px; }
 .nav .mobile-nav, .finance-nav-mobile { display: none; }
 
 .category-dialog { position: fixed; inset: 64px auto auto max(24px, calc((100vw - 1760px) / 2 + 96px)); width: min(610px, calc(100vw - 48px)); max-height: calc(100dvh - 82px); margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); box-shadow: 0 12px 35px #123b2430; }
-.category-dialog::backdrop { background: #10251c45; }
+.category-dialog::backdrop { background: color-mix(in srgb, var(--category-tint), transparent); }
 .category-dialog { overflow: hidden; }
 .category-panel { display: flex; flex-direction: column; max-height: inherit; height: inherit; padding: 16px; }
 .category-panel .modal-head { margin: 0 0 10px; }
@@ -381,7 +386,7 @@ a.cart-button:hover { background: var(--pine-2); }
 /* Modals */
 .modal { width: min(480px, calc(100% - 24px)); max-height: calc(100dvh - 32px); padding: 26px; border: 0; border-radius: var(--r-xl); background: var(--paper); color: var(--ink); box-shadow: 0 30px 80px #0b2a1740; }
 .modal-wide { width: min(640px, calc(100% - 24px)); }
-.modal::backdrop { background: #0f2c1ccc; }
+.modal::backdrop { background: color-mix(in srgb, var(--modal-tint), transparent); }
 .modal[open] { display: flex; flex-direction: column; overflow: hidden; animation: pop .22s ease-out; }
 .modal-head { flex: none; }
 .modal-body, .category-options {
