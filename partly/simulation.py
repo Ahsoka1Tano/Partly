@@ -120,6 +120,51 @@ def product_label(order):
     return names[0] if len(names) == 1 else f"{names[0]} и ещё {len(names) - 1}"
 
 
+def payment_reminder(db, order, payment, day):
+    kind = "overdue" if payment.failed_on else "upcoming"
+    wallet = db.get(Wallet, order.user_id)
+    facts = {
+        "overdue": kind == "overdue",
+        "amount": payment.amount,
+        "balance": wallet.balance,
+        "due": payment.due,
+        "product": product_label(order),
+    }
+    state = classify_reminder(facts)
+    row = Notice(
+        user_id=order.user_id,
+        installment_id=payment.id,
+        day=day,
+        kind=kind,
+        text=state["reference"],
+        mode="template",
+    )
+    db.add(row)
+    db.flush()
+    return {"id": row.id, **facts, "due": payment.due.isoformat()}
+
+
+def completion_notices(db, order, payment):
+    unpaid = db.scalar(
+        select(Installment.id)
+        .where(Installment.order_id == order.id, Installment.paid.is_(None))
+        .limit(1)
+    )
+    if unpaid is not None:
+        return []
+    row = Notice(
+        user_id=order.user_id,
+        installment_id=payment.id,
+        day=payment.paid,
+        kind="completed",
+        text=f"Рассрочка по заказу №{order.id} «{product_label(order)}» полностью оплачена. Все взносы внесены.",
+        mode="template",
+    )
+    db.add(row)
+    db.flush()
+    return [{"id": row.id, "kind": "completed"}]
+
+
 def advance(db):
     start = today(db)
     day = start + WEEK
@@ -140,6 +185,7 @@ def advance(db):
         entries[entry.user_id].append(entry)
     schedules = db.scalars(select(ProfileEvent).where(ProfileEvent.day <= day))
     generated = []
+    settled = {}
     for entry in occurrences(schedules, start + timedelta(days=1), day):
         if entry.confirmed or entry.kind in ("expense", "debt"):
             db.add(entry)
@@ -165,6 +211,7 @@ def advance(db):
             wallet = db.get(Wallet, order.user_id)
             if wallet.balance - held.get(wallet.user_id, 0) >= payment.amount:
                 pay(db, wallet, payment, current)
+                settled[order.id] = (order, payment)
             else:
                 payment.failed_on = payment.failed_on or current
     db.get(Clock, 1).today = day
@@ -179,26 +226,9 @@ def advance(db):
         kind = "overdue" if payment.failed_on else "upcoming"
         if (payment.id, kind) in existing:
             continue
-        wallet = db.get(Wallet, order.user_id)
-        facts = {
-            "overdue": kind == "overdue",
-            "amount": payment.amount,
-            "balance": wallet.balance,
-            "due": payment.due,
-            "product": product_label(order),
-        }
-        state = classify_reminder(facts)
-        row = Notice(
-            user_id=order.user_id,
-            installment_id=payment.id,
-            day=day,
-            kind=kind,
-            text=state["reference"],
-            mode="template",
-        )
-        db.add(row)
-        db.flush()
-        notices.append({"id": row.id, **facts, "due": payment.due.isoformat()})
+        notices.append(payment_reminder(db, order, payment, day))
+    for order, payment in settled.values():
+        notices.extend(completion_notices(db, order, payment))
     db.add(
         SimulationWeek(
             day=day,
@@ -274,13 +304,15 @@ def rewind(db, expected_day):
 
 def enrich_notices(engine, notices):
     for notice in notices:
-        state = REMINDER.invoke({**notice, "due": date.fromisoformat(notice["due"])})
+        state = None
+        if notice.get("kind") != "completed":
+            state = REMINDER.invoke({**notice, "due": date.fromisoformat(notice["due"])})
         chat = None
         with transaction(engine, write=True) as db:
             row = db.get(Notice, notice["id"])
             if not row:
                 continue
-            if state["mode"] == "gigachat":
+            if state and state["mode"] == "gigachat":
                 row.text, row.mode = state["text"], state["mode"]
             user = db.get(User, row.user_id)
             if configured_bot() and user.telegram_chat and not row.telegram_attempted:

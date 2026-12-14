@@ -8,7 +8,7 @@ import { api, ApiError, createIdempotentPost, day, ledgerLabels, mode, money, ty
 import { Admin } from './Admin'
 import { Categories, diverseProducts } from './Categories'
 import { FinancialProfile } from './FinancialProfile'
-import { addDays, AvatarMark, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
+import { addDays, AvatarMark, BudgetCalendar, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
 
 const emptySelections: Selections = { cart: [], favorite: [] }
 const sections = [
@@ -17,9 +17,10 @@ const sections = [
 ] as const
 const currentPage = () => {
   const hash = window.location.hash.slice(1)
+  if (!hash) window.history.replaceState(window.history.state, '', '#home')
   return hash === 'analytics' ? 'finance' : hash || 'home'
 }
-const go = (page: string) => { window.location.hash = page === 'home' ? '' : page }
+const go = (page: string) => { window.location.hash = page }
 const todayIso = () => new Date().toISOString().slice(0, 10)
 const plural = (n: number, one: string, few: string, many: string) => {
   const mod10 = n % 10, mod100 = n % 100
@@ -92,11 +93,26 @@ export function App() {
   const [mutate] = useState(() => createIdempotentPost())
   const isPending = useRef(false)
 
+  const refreshVersion = useRef(0)
   async function refresh() {
+    const version = ++refreshVersion.current
     const [data, selected] = await Promise.all([api<Overview>('/overview'), api<Selections>('/selections')])
+    if (version !== refreshVersion.current) return
     setOverview(data)
     setSelections(selected)
   }
+
+  const [readThrough, setReadThrough] = useState(0)
+  const unreadNotices = overview?.notices.filter(item => !item.read && item.id > readThrough) ?? []
+  const newestUnread = unreadNotices[0]?.id
+  useEffect(() => {
+    if (page !== 'notices' || !newestUnread) return
+    let active = true
+    void api('/notices/read?through=' + newestUnread, 'POST')
+      .then(() => { if (active) setReadThrough(previous => Math.max(previous, newestUnread)) })
+      .catch(() => { if (active) setError('Не удалось отметить уведомления прочитанными. Откройте раздел ещё раз.') })
+    return () => { active = false }
+  }, [page, newestUnread])
 
   function showPage(nextPage: string) {
     setMessage('')
@@ -237,13 +253,18 @@ export function App() {
   }
 
   const feed = useMemo(() => diverseProducts(products), [products])
-  const visible = feed.filter((p) => (!category || p.category === category)
-    && `${p.name} ${p.category} ${p.detail}`.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')))
-  if (sort !== 'popular') visible.sort((a, b) => sort === 'asc' ? a.price - b.price : b.price - a.price)
+  const visible = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase('ru')
+    const items = page === 'catalog' ? feed.filter(p => (!category || p.category === category)
+      && `${p.name} ${p.category} ${p.detail}`.toLocaleLowerCase('ru').includes(query)) : feed
+    if (sort === 'popular') return items
+    return [...items].sort((a, b) => sort === 'asc' ? a.price - b.price : b.price - a.price)
+  }, [feed, page, category, search, sort])
   const cart = products.filter((p) => selections.cart.includes(p.id))
   const cartTotal = cart.reduce((sum, p) => sum + p.price, 0)
   const selectedProduct = products.find((p) => page === 'product/' + p.id)
-  const unread = overview?.notices.filter((notice) => !notice.read).length ?? 0
+  const hasExpenses = overview && Object.values(overview.categories).some(amount => amount > 0)
+  const unread = unreadNotices.length
   const protectedPage = ['orders', 'installments', 'payments', 'finance', 'settings', 'notices', 'cart', 'favorite'].includes(page)
   const heading = sections.find(([section]) => section === page)?.[1] ??
     ({ orders: 'Заказы', catalog: 'Каталог', notices: 'Уведомления', favorite: 'Избранное', cart: 'Корзина', settings: 'Профиль' } as Record<string, string>)[page]
@@ -422,7 +443,7 @@ export function App() {
           {overview && page === 'installments' && <p className="muted">Лимит для новых покупок {money(overview.limit)}</p>}
         </div>
         {!user && !loading && emptyState(UserRound, 'Войдите, чтобы открыть этот раздел.', { label: 'Войти', onClick: () => setModal('account') })}
-        {user && page === 'favorite' && <>{!selections.favorite.length && emptyState(Heart, 'Здесь появятся товары, отмеченные сердцем.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}<div className="products">{products.filter((p) => selections.favorite.includes(p.id)).map(productCard)}</div></>}
+        {user && page === 'favorite' && <>{!selections.favorite.length && emptyState(Heart, 'Здесь появятся товары, отмеченные сердцем.', { label: 'Начать покупки', onClick: () => resetCatalog() })}<div className="products">{products.filter((p) => selections.favorite.includes(p.id)).map(productCard)}</div></>}
         {user && page === 'cart' && <>{cart.length ? <div className="cart">
           <div className="card cart-list">{cart.map((p) => <div className="cart-row" key={p.id}>
             <ProductImage product={p} className="thumb large" />
@@ -437,7 +458,7 @@ export function App() {
             <Ribbon parts={previewParts(splitAmounts(cartTotal, 4))} />
             <button className="button primary block large" onClick={() => checkout(cart)}>Оформить заказ</button>
           </aside>
-        </div> : emptyState(ShoppingBag, 'В корзине пока пусто.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}</>}
+        </div> : emptyState(ShoppingBag, 'В корзине пока пусто.', { label: 'Начать покупки', onClick: () => resetCatalog() })}</>}
 
         {overview && page === 'installments' && (() => {
           const plans = overview.orders.filter((o) => o.method === 'bnpl')
@@ -445,7 +466,7 @@ export function App() {
           return plans.length ? <>
             <div className="plans">{open.map(installmentCard)}</div>
             {closed.length > 0 && <><h2 className="subheading">Погашенные</h2><div className="plans">{closed.map(installmentCard)}</div></>}
-          </> : emptyState(Layers, 'Рассрочек пока нет. Выберите товар и оплатите его частями.', { label: 'Выбрать товар', onClick: () => resetCatalog() })
+          </> : emptyState(Layers, 'Рассрочек пока нет. Выберите товар и оплатите его частями.', { label: 'Начать покупки', onClick: () => resetCatalog() })
         })()}
 
         {overview && page === 'orders' && (overview.orders.length ? <div className="card">{overview.orders.map((order) => {
@@ -456,7 +477,7 @@ export function App() {
             <span className={`tag ${order.method}`}>{order.method === 'bnpl' ? 'Частями' : 'Сразу'}</span>
             <strong className="order-sum">{money(order.total)}</strong>
           </div>
-        })}</div> : emptyState(Package, 'Покупок пока нет.', { label: 'Открыть каталог', onClick: () => resetCatalog() }))}
+        })}</div> : emptyState(Package, 'Покупок пока нет.', { label: 'Начать покупки', onClick: () => resetCatalog() }))}
 
         {overview && page === 'payments' && (overview.payments.length ? <div className="timeline">
           {(['overdue', 'upcoming', 'paid'] as const).map((status) => {
@@ -468,7 +489,7 @@ export function App() {
               {rows.map((p) => paymentRow(p))}
             </section>
           })}
-        </div> : emptyState(CalendarClock, 'Платежей пока нет.', { label: 'Выбрать товар', onClick: () => resetCatalog() }))}
+        </div> : emptyState(CalendarClock, 'Платежей пока нет.', { label: 'Начать покупки', onClick: () => resetCatalog() }))}
 
         {overview && page === 'finance' && <div className="analytics">
           <div className="tabs span-2" role="group" aria-label="Разделы финансов">
@@ -497,15 +518,16 @@ export function App() {
             </section>
           </>}
           {(isSummary || financeTab === 'Календарь') && <FinancialProfile today={overview.today} refreshed={refresh} compact={isSummary} />}
+          {financeTab === 'Календарь' && <BudgetCalendar key={overview.today} forecast={overview.forecast} />}
           {financeTab === 'Аналитика' && <>
-            <section className="card"><h2>Доходы и расходы</h2>{analyticsChart()}</section>
-            <section className="card"><h2>Куда уходят деньги</h2>
-              {Object.keys(overview.categories).length ? (() => {
-                const entries = Object.entries(overview.categories).sort((a, b) => b[1] - a[1])
-                const max = Math.max(1, ...entries.map(([, v]) => v))
+            <section className={hasExpenses ? 'card' : 'card span-2'}><h2>Доходы и расходы</h2>{analyticsChart()}</section>
+            {hasExpenses && <section className="card"><h2>Куда уходят деньги</h2>
+              {(() => {
+                const entries = Object.entries(overview.categories).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1])
+                const max = entries[0][1]
                 return <ul className="bars">{entries.map(([name, value]) => <li key={name}><span>{name}</span><b>{money(value)}</b><i style={{ width: `${value / max * 100}%` }} /></li>)}</ul>
-              })() : <p className="muted">Расходов пока нет.</p>}
-            </section>
+              })()}
+            </section>}
           </>}
           {(isSummary || financeTab === 'Операции') && <section className={isSummary ? 'card' : 'card span-2'}>
             <div className="section-heading"><h2>{isSummary ? 'Последние операции' : 'История операций'}</h2>
@@ -519,10 +541,9 @@ export function App() {
         </div>}
 
         {overview && page === 'notices' && (overview.notices.length ? <div className="card">
-          {overview.notices.map((notice) => <div className={`notice ${notice.read ? '' : 'unread'}`} key={notice.id}>
+          {overview.notices.map((notice) => <div className={`notice ${notice.read || notice.id <= readThrough ? '' : 'unread'}`} key={notice.id}>
             <span className="notice-icon"><Bot size={19} /></span>
             <div><p>{notice.text}</p><small className="muted">{day(notice.day)}<span className={`source ${notice.mode}`}>{mode(notice.mode)}</span></small></div>
-            {!notice.read && <button className="link" disabled={pending} onClick={() => void run(async () => { await api('/notices/' + notice.id + '/read', 'POST'); await refresh() })}>Прочитано</button>}
           </div>)}
         </div> : emptyState(Bell, 'Напоминания о платежах появятся здесь.')) }
 
@@ -555,7 +576,10 @@ export function App() {
           <section className="row-actions secondary-actions">
             <a className="link" href="#admin"><SlidersHorizontal size={17} />Панель тестирования</a>
             <button className="link" disabled={pending} onClick={() => void run(async () => {
-              await api('/auth/logout', 'POST'); setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
+              await api('/auth/logout', 'POST')
+              refreshVersion.current++
+              setReadThrough(0)
+              setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
             })}><LogOut size={17} />Выйти</button>
           </section>
         </div>}
@@ -567,7 +591,7 @@ export function App() {
         {emptyState(SlidersHorizontal, 'Войдите, чтобы управлять временем и балансом.', { label: 'Войти', onClick: () => setModal('account') })}
       </>}
       {!loading && ((page.startsWith('product/') && !selectedProduct) || (!heading && !selectedProduct && !['home', 'admin'].includes(page))) &&
-        emptyState(Search, 'Такой страницы нет.', { label: 'Открыть каталог', onClick: () => resetCatalog() })}
+        emptyState(Search, 'Такой страницы нет.', { label: 'Начать покупки', onClick: () => resetCatalog() })}
     </main>
 
     <footer className="footer"><div className="wrapper footer-inner">

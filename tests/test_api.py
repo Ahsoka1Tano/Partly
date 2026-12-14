@@ -17,6 +17,21 @@ def action(client, route, payload, key=None):
     )
 
 
+def test_demo_starts_with_available_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    url = f"sqlite:///{tmp_path.as_posix()}/demo.sqlite3"
+    with TestClient(create_app(url)) as client:
+        for start in (date(2026, 12, 1), date(2026, 12, 13), date(2027, 2, 15)):
+            set_clock(url, start)
+            client.post("/api/auth/demo").raise_for_status()
+            overview = client.get("/api/overview").json()
+            assert overview["balance"] == 2_500_000
+            assert overview["limit"] > 0
+            quote = client.post("/api/quote", json={"product_ids": [1]}).json()
+            assert quote["limit"] == overview["limit"]
+            assert quote["approved"]
+
+
 def admin_login(admin):
     assert (
         admin.post(
@@ -225,6 +240,47 @@ def test_catalog_adds_new_cards_once_to_an_existing_database(tmp_path):
         assert order.json()["approved"]
 
 
+def test_installment_notifications(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    url = f"sqlite:///{tmp_path.as_posix()}/notices.sqlite3"
+    app = create_app(url)
+    with TestClient(app) as client, TestClient(app) as other:
+        set_clock(url)
+        client.post("/api/auth/demo").raise_for_status()
+        read_path = "/api/notices/read"
+        assert other.post(read_path, params={"through": 1}).status_code == 401
+        other.post("/api/auth/demo").raise_for_status()
+
+        def overview():
+            return client.get("/api/overview").json()
+
+        basket = {"product_ids": [1], "method": "bnpl"}
+        action(client, "/api/checkout", basket).raise_for_status()
+        for index in range(1, 4):
+            data = overview()
+            notices = data["notices"]
+            assert len(notices) == index
+            assert notices[0]["kind"] == "upcoming"
+            assert notices[0]["payment_id"] == data["payments"][index]["id"]
+            action(client, "/api/admin/advance", {}).raise_for_status()
+        notices = overview()["notices"]
+        assert len(notices) == 4
+        assert notices[0]["kind"] == "completed"
+        assert "Sonic Studio" in notices[0]["text"]
+        assert "полностью оплачена" in notices[0]["text"]
+        other.post(read_path, params={"through": notices[0]["id"]}).raise_for_status()
+        assert not any(n["read"] for n in overview()["notices"])
+        for _ in range(2):
+            client.post(read_path, params={"through": notices[1]["id"]}).raise_for_status()
+        assert [n["read"] for n in overview()["notices"]] == [False, True, True, True]
+        action(client, "/api/admin/rewind", {"today": "2026-12-22"}).raise_for_status()
+        assert len(overview()["notices"]) == 3
+        payment = overview()["next_payment"]
+        for path in (f"/api/payments/{payment['id']}", f"/api/orders/{payment['order_id']}/repay"):
+            action(client, path, {}).raise_for_status()
+        assert [n["kind"] for n in overview()["notices"]].count("completed") == 1
+
+
 def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
@@ -354,6 +410,8 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         assert action(admin, "/api/payments/" + str(late["id"]), {}).status_code == 404
         assert admin.post(f"/api/notices/{notice['id']}/read").status_code == 404
         assert user.post(f"/api/notices/{notice['id']}/read").json()["read"]
+        updated = user.get("/api/overview").json()["notices"]
+        assert next(n for n in updated if n["id"] == notice["id"])["read"]
         assert action(admin, "/api/admin/advance", {}).status_code == 200
         assert action(admin, "/api/admin/advance", {}).status_code == 200
         assert (
@@ -372,6 +430,7 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         current = user.get("/api/overview").json()
         assert current["balance"] == 363_250
         assert current["debt"] == 0
+        assert sum(n["kind"] == "completed" for n in current["notices"]) == 1
         assert current["limit"] == 272_313
         assert not current["profile"]["overdue"]
         assert current["forecast"]["reserved_expenses"] == 80

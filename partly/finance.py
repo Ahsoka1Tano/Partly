@@ -74,7 +74,7 @@ def create_wallet(db, user_id, *, demo):
         user_id=user_id,
         balance=0,
         income=6_000_000 if demo else 4_000_000,
-        expenses=3_500_000 if demo else 3_000_000,
+        expenses=1_500_000 if demo else 3_000_000,
     )
     db.add(wallet)
     db.flush()
