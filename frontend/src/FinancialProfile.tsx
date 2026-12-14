@@ -71,7 +71,7 @@ function EventForm({ event, expenseMode, today, save, pending, error }: {
   </form>
 }
 
-export function FinancialProfile({ today, refreshed }: { today: string; refreshed: () => Promise<void> }) {
+export function FinancialProfile({ today, refreshed, compact }: { today: string; compact: boolean; refreshed: () => Promise<void> }) {
   const [data, setData] = useState<FinancialProfile | null>(null)
   const [edit, setEdit] = useState<Event | 'expense' | 'new' | null>(null)
   const editingEvent = typeof edit === 'object' ? edit : null
@@ -124,14 +124,15 @@ export function FinancialProfile({ today, refreshed }: { today: string; refreshe
     void save(() => api(path, 'POST', undefined, crypto.randomUUID()))
   }
 
-  return <section className="card span-2" aria-labelledby="financial-profile-title">
+  return <section className={compact ? 'card calendar compact' : 'card calendar span-2'} aria-labelledby="financial-profile-title">
     <div className="section-heading">
       <h2 id="financial-profile-title"><CalendarDays size={20} /> Финансовый календарь</h2>
-      {data && <div className="row-actions">
-        <button className="button primary small" disabled={pending} onClick={() => { setError(''); setEdit('expense') }}><Plus size={17} />Добавить расход</button>
-        <button className="button ghost small" disabled={pending} onClick={() => { setError(''); setEdit('new') }}>Добавить событие</button>
-      </div>}
+      <time className="muted">{day(today)}</time>
     </div>
+    {data && <div className="row-actions">
+      <button className="button primary small" aria-label="Добавить расход" disabled={pending} onClick={() => { setError(''); setEdit('expense') }}><Plus size={17} />Расход</button>
+      <button className="button ghost small" aria-label="Добавить событие" disabled={pending} onClick={() => { setError(''); setEdit('new') }}><Plus size={17} />Событие</button>
+    </div>}
     {notice && <p className="muted" role="status">{notice}</p>}
     {error && !edit && <p className="error" role="alert">{error}</p>}
     {!data && !error && <p className="muted">Загружаем календарь…</p>}
@@ -148,14 +149,15 @@ export function FinancialProfile({ today, refreshed }: { today: string; refreshe
           <button className="button ghost small" disabled={pending}>Сохранить базовый план</button>
         </form>
       </details>
-      {data.events.length ? <ul className="finance-events" aria-label="События финансового календаря">
+      {!compact && (data.events.length ? <ul className="finance-events" aria-label="События финансового календаря">
         {data.events.map((event) => <li key={event.id}>
-          <div><strong>{event.label}</strong><small>{kinds[event.kind]} · {day(event.day)} · {frequencies[event.frequency]}</small>
+          <div><strong>{event.label}</strong><small>{day(event.day)} · {frequencies[event.frequency]}</small>
+            <small>{kinds[event.kind]}</small>
             <small>{event.settled_on ? `Проведено ${day(event.settled_on)}` : statuses[event.status]}</small></div>
-          <b>{money(event.amount)}</b>
+          <b className={event.kind}>{money(event.amount)}</b>
           {!event.locked && <button className="icon" aria-label={`Изменить: ${event.label}`} onClick={() => { setError(''); setEdit(event) }}><Pencil size={17} /></button>}
         </li>)}
-      </ul> : <p className="muted">Добавьте доходы, расходы, накопления или внешние обязательства.</p>}
+      </ul> : <p className="muted">Добавьте доходы, расходы, накопления или внешние обязательства.</p>)}
       {!!data.pending_obligations.length && <div className="pending-obligations">
         <h3>Неоплаченные обязательства</h3>
         <ul className="finance-events">{data.pending_obligations.map((obligation) => (

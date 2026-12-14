@@ -63,7 +63,7 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
   const chosen = demos.find((profile) => profile.id === userId)
 
   return <div className="admin">
-    <div className="page-heading"><h1>Панель управления</h1>
+    <div className="page-heading"><h1>Панель тестирования</h1>
       <button className="button ghost small" onClick={() => void execute()} disabled={pending}><RefreshCw size={16} />Обновить</button>
     </div>
       {error && <p className="error" role="alert"><CircleAlert size={18} />{error}</p>}
@@ -135,7 +135,8 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
           </section>
         </div>
 
-        <div className="admin-grid section">
+        <details className="section logs"><summary>Журналы и профили</summary>
+        <div className="admin-grid">
           <section className="card span-2"><h2>Решения по заявкам</h2>
             {data.quotes.map((quote) => <div className="log-row" key={quote.id}>
               <span className={`verdict-dot ${quote.approved ? 'ok' : 'miss'}`} aria-label={quote.approved ? 'Одобрено' : 'Отклонено'} />
@@ -175,6 +176,7 @@ export function Admin({ user, changed }: { user: User; changed: () => void }) {
             {!data.ledger.length && <p className="muted">Операций пока нет.</p>}
           </section>
         </div>
+        </details>
       </>}
   </div>
 }
