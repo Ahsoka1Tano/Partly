@@ -1,5 +1,5 @@
 import { Package, UserRound, X } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { day, money, type Overview, type Payment, type Product } from './api'
 
 export const statusLabels: Record<Payment['status'], string> = { paid: 'Оплачен', overdue: 'Просрочен', upcoming: 'Предстоит' }
@@ -35,16 +35,13 @@ export const shortDay = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDat
 export type Part = { amount: number; due?: string; status: Payment['status'] | 'draft'; caption?: string }
 
 /** Signature element: a purchase drawn as its parts. */
-export function Ribbon({ parts, size = 'md', animate = false, label }: { parts: Part[]; size?: 'sm' | 'md' | 'lg'; animate?: boolean; label?: string }) {
-  return <ol className={`ribbon ribbon-${size} ${animate ? 'ribbon-animate' : ''}`} aria-label={label ?? 'График платежей'}>
-    {parts.map((part, index) => <li key={index} className={`part part-${part.status}`} style={{ '--i': index } as CSSProperties}
-      aria-label={`Платёж ${index + 1}: ${money(part.amount)}${part.due ? ', ' + shortDay(part.due) : ''}${part.status in statusLabels ? ', ' + statusLabels[part.status as Payment['status']].toLowerCase() : ''}`}>
+export function Ribbon({ parts, label }: { parts: Part[]; label?: string }) {
+  return <ol className={parts.some(part => money(part.amount).length > 10) ? 'ribbon long-amounts' : 'ribbon'} aria-label={label ?? 'График платежей'}>
+    {parts.map((part, index) => <li key={index} className={`part part-${part.status}`}>
       <i className="part-bar" />
-      {size !== 'sm' && <span className="part-text">
-        {/* A normal space before ₽ lets narrow screens move the sign to the next line. */}
-        <b>{money(part.amount).replace(/\s₽$/, ' ₽')}</b>
-        <small>{part.caption ?? (part.due ? shortDay(part.due) : `Часть ${index + 1}`)}</small>
-      </span>}
+      <small>{part.caption ?? (part.due ? shortDay(part.due) : `Часть ${index + 1}`)}</small>
+      <b>{money(part.amount)}</b>
+      {part.status !== 'draft' && <small>{statusLabels[part.status]}</small>}
     </li>)}
   </ol>
 }
