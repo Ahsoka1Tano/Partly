@@ -1,8 +1,12 @@
-import { Backpack, Grid2X2, Headphones, Keyboard, Laptop, NotebookPen, Package, Shirt, Smartphone, Speaker, X } from 'lucide-react'
+import { Backpack, Diamond, Lamp, Mountain, Shield, Sparkles, Tent, Telescope, Volume2, Grid2X2, Headphones, Keyboard, Laptop, NotebookPen, Package, Shirt, Smartphone, Speaker, X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import type { Product } from './api'
 
 const icons: Record<string, typeof Package> = {
+  'Снаряжение и маскировка': Tent, 'Артефакты и освещение': Sparkles, 'Броня и защита': Shield,
+  'Снаряжение и стрельба': Mountain, 'Снаряжение и освещение': Lamp, 'Реликвии и ювелирные изделия': Diamond,
+  'Оружие и защита': Shield, 'Магические артефакты и снаряжение': Sparkles, 'Артефакты и прорицание': Telescope,
+  'Сигнальное и походное снаряжение': Volume2,
   'Смартфоны': Smartphone, 'Ноутбуки и компьютеры': Laptop, 'Наушники': Headphones,
   'Компьютерная периферия': Keyboard, 'Электроника': Speaker, 'Одежда': Shirt,
   'Аксессуары': Backpack, 'Товары для учёбы': NotebookPen,
@@ -15,12 +19,8 @@ export function diverseProducts(products: Product[]) {
     group.push(product)
     groups.set(product.category, group)
   }
-  const queues = [...groups.values()]
-  // Interleave the existing catalog groups so newly imported categories don't start below the fold.
-  const order = queues.flatMap((queue, index) => {
-    const half = Math.ceil(queues.length / 2)
-    return index < half ? [queue, ...(queues[index + half] ? [queues[index + half]] : [])] : []
-  })
+  // Show one item per category before repeating a category.
+  const order = [...groups.values()]
   return Array.from({ length: Math.max(0, ...order.map((queue) => queue.length)) }, (_, index) =>
     order.flatMap((queue) => queue[index] ? [queue[index]] : []),
   ).flat()
