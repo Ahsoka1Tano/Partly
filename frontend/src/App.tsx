@@ -1,5 +1,5 @@
 import {
-  ArrowLeft, ArrowDownUp, ShoppingCart, Check, Bell, Bot, CalendarClock, ChevronRight, CircleAlert, CircleCheck,
+  ArrowLeft, ShoppingCart, Check, Bell, Bot, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Trash2, X,
   Grid2X2, Heart, House, Layers, LogOut, Package, Plus, Search,
   ShoppingBag, SlidersHorizontal, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, ApiError, createIdempotentPost, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
 import { Admin } from './Admin'
 import { Categories, diverseProducts } from './Categories'
+import { SortMenu } from './SortMenu'
 import { FinancialProfile } from './FinancialProfile'
 import { addDays, AvatarMark, BudgetCalendar, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
 
@@ -82,7 +83,7 @@ export function App() {
   const [demo, setDemo] = useState(false)
   const [telegramEnabled, setTelegramEnabled] = useState(false)
   const [telegramLink, setTelegramLink] = useState('')
-  const [modal, setModal] = useState<'limit' | 'account' | 'topup' | 'checkout' | null>(null)
+  const [modal, setModal] = useState<'limit' | 'account' | 'topup' | 'checkout' | 'clear' | null>(null)
   const [basket, setBasket] = useState<Product[]>([])
   const [decision, setDecision] = useState<Decision | null>(null)
   const [rating, setRating] = useState(0)
@@ -94,12 +95,21 @@ export function App() {
   const isPending = useRef(false)
 
   const refreshVersion = useRef(0)
+  const favoriteRequests = useRef(new Set<number>())
+  const selectionVersion = useRef({ cart: 0, favorite: 0 })
   async function refresh() {
     const version = ++refreshVersion.current
+    const revision = { ...selectionVersion.current }
     const [data, selected] = await Promise.all([api<Overview>('/overview'), api<Selections>('/selections')])
     if (version !== refreshVersion.current) return
     setOverview(data)
-    setSelections(selected)
+    // A navigation refresh may finish after a more recent click.
+    const keepCart = revision.cart !== selectionVersion.current.cart
+    const keepFavorites = favoriteRequests.current.size > 0 || revision.favorite !== selectionVersion.current.favorite
+    setSelections(previous => ({
+      cart: keepCart ? previous.cart : selected.cart,
+      favorite: keepFavorites ? previous.favorite : selected.favorite,
+    }))
   }
 
   const [readThrough, setReadThrough] = useState(0)
@@ -184,12 +194,40 @@ export function App() {
     else setModal('account')
   }
 
-  async function toggle(kind: keyof Selections, product: Product) {
+  function toggleFavorite(id: number, button: HTMLButtonElement) {
+    if (!user) return setModal('account')
+    const requests = favoriteRequests.current
+    if (requests.has(id)) return
+    const selected = !selections.favorite.includes(id)
+    const apply = (add: boolean) => setSelections(prev => ({
+      ...prev, favorite: [...prev.favorite.filter(item => item !== id), ...(add ? [id] : [])],
+    }))
+    requests.add(id)
+    setError('')
+    apply(selected)
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      button.querySelector('svg')?.animate(
+        (selected ? [1, .78, 1.32, .94, 1] : [1, .76, 1]).map(scale => ({ transform: `scale(${scale})` })),
+        { duration: selected ? 350 : 190, easing: 'ease-out' },
+      )
+    }
+    void api(`/selections/favorite/${id}?selected=${selected}`, 'PUT').catch(() => {
+      if (requests !== favoriteRequests.current) return
+      apply(!selected)
+      setError('Не удалось изменить избранное. Попробуйте ещё раз.')
+    }).finally(() => {
+      requests.delete(id)
+      selectionVersion.current.favorite++
+    })
+  }
+
+  function toggleCart(product: Product) {
     requireUser(() => void run(async () => {
-      const selected = !selections[kind].includes(product.id)
-      await api(`/selections/${kind}/${product.id}?selected=${selected}`, 'PUT')
+      const selected = !selections.cart.includes(product.id)
+      await api(`/selections/cart/${product.id}?selected=${selected}`, 'PUT')
+      selectionVersion.current.cart++
       setSelections((previous) => ({
-        ...previous, [kind]: selected ? [...previous[kind], product.id] : previous[kind].filter((id) => id !== product.id),
+        ...previous, cart: [...previous.cart.filter(id => id !== product.id), ...(selected ? [product.id] : [])],
       }))
     }))
   }
@@ -288,7 +326,7 @@ export function App() {
     const inCart = selections.cart.includes(product.id)
     return <article className="product" key={product.id}>
       <a className="product-visual" href={'#product/' + product.id} tabIndex={-1} aria-hidden="true"><ProductImage product={product} /></a>
-      <button className={`icon favorite ${favorite ? 'selected' : ''}`} aria-pressed={favorite} aria-label={`В избранное: ${product.name}`} disabled={pending} onClick={() => void toggle('favorite', product)}><Heart size={18} /></button>
+      <button className={`icon favorite ${favorite ? 'selected' : ''}`} aria-pressed={favorite} aria-label={`В избранное: ${product.name}`} disabled={pending} onClick={e => toggleFavorite(product.id, e.currentTarget)}><Heart size={18} /></button>
       <div className="product-body">
         <strong className="price">{money(product.price)}</strong>
         <button className="split" onClick={() => checkout([product])} aria-label={`Оплатить частями: ${product.count} платежа по ${money(product.first)}`}>
@@ -296,7 +334,7 @@ export function App() {
         </button>
         <a className="product-name" href={'#product/' + product.id}>{product.name}</a>
         {inCart ? <a className="cart-button selected" href="#cart" aria-label={`В корзине: ${product.name}. Открыть корзину`}><Check /></a>
-          : <button className="cart-button" disabled={pending} aria-label={`Добавить в корзину: ${product.name}`} onClick={() => void toggle('cart', product)}><ShoppingCart /></button>}
+          : <button className="cart-button" disabled={pending} aria-label={`Добавить в корзину: ${product.name}`} onClick={() => toggleCart(product)}><ShoppingCart /></button>}
       </div>
     </article>
   }
@@ -338,10 +376,10 @@ export function App() {
     if (!overview?.months.length) return <p className="muted">График появится после первой операции.</p>
     const max = Math.max(1, ...overview.months.flatMap((month) => [month.income, month.expenses]))
     return <><div className="chart-legend"><span className="income">Доходы</span><span className="expense">Расходы</span></div>
-      <div className="chart">{overview.months.map((month) => <div className="chart-item" key={month.month}>
+      <div className="chart">{overview.months.map((month, index) => <div className="chart-item" key={month.month}>
         <div className="bar-pair" role="img" aria-label={`${month.month}: доходы ${money(month.income)}, расходы ${money(month.expenses)}`}>
-          <i title={money(month.income)} style={{ height: `${month.income / max * 100}%` }} />
-          <i title={money(month.expenses)} style={{ height: `${month.expenses / max * 100}%` }} />
+          <i title={money(month.income)} style={{ height: `${month.income / max * 100}%`, animationDelay: `${index * 20}ms` }} />
+          <i title={money(month.expenses)} style={{ height: `${month.expenses / max * 100}%`, animationDelay: `${index * 20 + 10}ms` }} />
         </div><small>{new Date(month.month + '-01T12:00:00').toLocaleDateString('ru-RU', { month: 'short' }).replace('.', '')}</small>
       </div>)}</div>
       <dl className="chart-numbers">{overview.months.map(month =>
@@ -399,9 +437,7 @@ export function App() {
       {(page === 'home' || page === 'catalog') && !loading && <section aria-labelledby="market-title">
         <div className="market-bar">
           <h1 id="market-title">{category || (search.trim() ? `Поиск «${search}»` : 'Все товары')} <span>{visible.length}</span></h1>
-          <label className="sort"><ArrowDownUp size={16} /><select aria-label="Сортировка" value={sort} onChange={(event) => setSort(event.target.value)}>
-            <option value="popular">По умолчанию</option><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option>
-          </select></label>
+          <SortMenu value={sort} onChange={setSort} />
         </div>
         {page === 'catalog' && !visible.length && emptyState(Search, 'Ничего не нашлось. Попробуйте другое слово или выберите все товары.', { label: 'Показать все товары', onClick: () => resetCatalog() })}
         <div className="products">{visible.map(productCard)}</div>
@@ -425,8 +461,8 @@ export function App() {
               <button className="button primary large" onClick={() => checkout([selectedProduct])}>Купить</button>
               {cart.some((p) => p.id === selectedProduct.id)
                 ? <a className="button ghost large" href="#cart">В корзину</a>
-                : <button className="button ghost large" disabled={pending} onClick={() => void toggle('cart', selectedProduct)}>Добавить в корзину</button>}
-              <button className={`icon favorite-inline ${selections.favorite.includes(selectedProduct.id) ? 'selected' : ''}`} aria-pressed={selections.favorite.includes(selectedProduct.id)} aria-label="В избранное" disabled={pending} onClick={() => void toggle('favorite', selectedProduct)}><Heart size={20} /></button>
+                : <button className="button ghost large" disabled={pending} onClick={() => toggleCart(selectedProduct)}>Добавить в корзину</button>}
+              <button className={`icon favorite-inline ${selections.favorite.includes(selectedProduct.id) ? 'selected' : ''}`} aria-pressed={selections.favorite.includes(selectedProduct.id)} aria-label="В избранное" disabled={pending} onClick={e => toggleFavorite(selectedProduct.id, e.currentTarget)}><Heart size={20} /></button>
             </div>
             <p className="muted fine">Partly проверит лимит до списания первого платежа.</p>
             {selectedProduct.card && <section>
@@ -439,6 +475,8 @@ export function App() {
 
       {protectedPage && <>
         <div className="page-heading"><h1>{heading}</h1>
+          {user && page === 'cart' && cart.length > 0 && <button className="link clear-cart" disabled={pending}
+            onClick={() => { setError(''); setModal('clear') }}><Trash2 size={16} />Очистить корзину</button>}
           {overview && page === 'payments' && <p className="muted">Осталось оплатить {money(overview.debt)}</p>}
           {overview && page === 'installments' && <p className="muted">Лимит для новых покупок {money(overview.limit)}</p>}
         </div>
@@ -449,14 +487,14 @@ export function App() {
             <ProductImage product={p} className="thumb large" />
             <div><a href={'#product/' + p.id}><strong>{p.name}</strong></a><small className="muted">{p.category}</small></div>
             <strong>{money(p.price)}</strong>
-            <button className="link" disabled={pending} onClick={() => void toggle('cart', p)}>Убрать</button>
+            <button className="icon remove-item" disabled={pending} aria-label={`Удалить из корзины: ${p.name}`} onClick={() => toggleCart(p)}><X size={19} /></button>
           </div>)}</div>
           <aside className="card cart-summary">
             <span className="muted">{cart.length} {plural(cart.length, 'товар', 'товара', 'товаров')}</span>
             <strong className="cart-sum">{money(cartTotal)}</strong>
             <p className="muted">Частями без переплаты</p>
             <Ribbon parts={previewParts(splitAmounts(cartTotal, 4))} />
-            <button className="button primary block large" onClick={() => checkout(cart)}>Оформить заказ</button>
+            <button className="button primary block large" disabled={pending} onClick={() => checkout(cart)}>Оформить заказ</button>
           </aside>
         </div> : emptyState(ShoppingBag, 'В корзине пока пусто.', { label: 'Начать покупки', onClick: () => resetCatalog() })}</>}
 
@@ -525,11 +563,11 @@ export function App() {
               {(() => {
                 const entries = Object.entries(overview.categories).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1])
                 const max = entries[0][1]
-                return <ul className="bars">{entries.map(([name, value]) => <li key={name}><span>{name}</span><b>{money(value)}</b><i style={{ width: `${value / max * 100}%` }} /></li>)}</ul>
+                return <ul className="bars">{entries.map(([name, value], index) => <li key={name}><span>{name}</span><b>{money(value)}</b><i style={{ width: `${value / max * 100}%`, animationDelay: `${index * 10}ms` }} /></li>)}</ul>
               })()}
             </section>}
           </>}
-          {(isSummary || financeTab === 'Операции') && <section className={isSummary ? 'card' : 'card span-2'}>
+          {(isSummary || financeTab === 'Операции') && <section key={financeTab} className={isSummary ? 'card' : 'card span-2'}>
             <div className="section-heading"><h2>{isSummary ? 'Последние операции' : 'История операций'}</h2>
               {isSummary && <button className="link" onClick={() => { setFinanceTab('Операции'); window.scrollTo(0, 0) }}>Все <ChevronRight size={16} /></button>}
             </div>
@@ -579,6 +617,8 @@ export function App() {
               await api('/auth/logout', 'POST')
               refreshVersion.current++
               setReadThrough(0)
+              favoriteRequests.current = new Set()
+              refreshVersion.current++
               setUser(null); setOverview(null); setSelections(emptySelections); setTelegramLink(''); go('home')
             })}><LogOut size={17} />Выйти</button>
           </section>
@@ -603,7 +643,20 @@ export function App() {
     {modal === 'limit' && overview && <Modal title="Из чего состоит лимит" close={() => setModal(null)}>
       <LimitChain overview={overview} />
     </Modal>}
-    {modal && modal !== 'limit' && <Modal key={modal} wide={modal === 'checkout'} title={modal === 'account' ? 'Аккаунт Partly' : modal === 'topup' ? 'Пополнить баланс' : 'Оформление покупки'} close={() => { setModal(null); setError('') }}>
+    {modal === 'clear' && <Modal title="Очистить корзину?" close={() => { if (!pending) { setModal(null); setError('') } }}>
+      <p>В корзине {cart.length} {plural(cart.length, 'товар', 'товара', 'товаров')}. Избранное сохранится.</p>
+      <div className="row-actions">
+        <button className="button ghost" disabled={pending} onClick={() => { setModal(null); setError('') }}>Отмена</button>
+        <button className="button danger" disabled={pending} onClick={() => void run(async () => {
+          await api('/selections/cart', 'DELETE')
+          selectionVersion.current.cart++
+          setSelections(prev => ({ ...prev, cart: [] }))
+          setModal(null)
+        })}>Очистить</button>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </Modal>}
+    {modal && modal !== 'limit' && modal !== 'clear' && <Modal key={modal} wide={modal === 'checkout'} title={modal === 'account' ? 'Аккаунт Partly' : modal === 'topup' ? 'Пополнить баланс' : 'Оформление покупки'} close={() => { setModal(null); setError('') }}>
       {modal === 'account' && <AccountForm demo={demo} onUser={async (account) => { setUser(account); setModal(null); await refresh() }} />}
       {modal === 'topup' && <form className="form topup" onSubmit={topup}>
         {overview && <p>Сейчас на балансе <strong>{money(overview.balance)}</strong></p>}

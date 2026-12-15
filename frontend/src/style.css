@@ -203,8 +203,21 @@ button, a { transition: color .16s, background-color .16s, border-color .16s; }
 .image-fallback { display: grid; place-items: center; background: var(--surface); color: var(--moss); }
 .favorite { position: absolute; top: 8px; right: 8px; width: 38px; height: 38px; background: #ffffffed; border-radius: 50%; }
 .favorite:hover { background: var(--paper); color: var(--alarm); }
-.sort { display: inline-flex; align-items: center; gap: 6px; padding-left: 12px; border-radius: var(--r-sm); background: var(--surface); }
-.sort select { height: 38px; padding-right: 6px; border: 0; background: transparent; font-size: 14px; font-weight: 500; }
+.sort { position: relative; z-index: 3; margin-left: auto; font-size: 14px; font-weight: 500; }
+.sort-trigger, .sort-choice { display: flex; align-items: center; gap: 8px; border: 0; min-height: 42px; padding: 0 12px; border-radius: var(--r-md); }
+.sort-trigger { background: var(--surface); }
+.sort-trigger[aria-expanded=true] { color: var(--pressed); background: var(--field); }
+.sort-trigger svg:last-child { transition: transform .2s ease; }
+.sort-trigger[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.sort-menu { position: absolute; top: calc(100% + 7px); right: 0; width: min(224px, 85vw); padding: 6px; border: 1px solid var(--line); border-radius: 17px; background: var(--paper); box-shadow: var(--shadow); transform-origin: top right; transition: transform .2s ease-out, opacity .16s, visibility .2s; }
+.sort-menu[inert] { visibility: hidden; opacity: 0; transform: translateY(-6px) scale(.97); pointer-events: none; }
+.sort-choice { width: 100%; justify-content: space-between; background: transparent; font-size: 14px; }
+.sort-choice:hover, .sort-trigger:hover { background: #edf0f2; }
+.sort-choice[aria-pressed=true] { color: var(--pressed); background: var(--field); }
+.sort-choice:focus:not(:focus-visible) { outline: none; }
+.clear-cart, .remove-item { color: var(--moss); }
+.clear-cart:hover, .remove-item:hover { color: var(--alarm); }
+.remove-item:hover { background: var(--alarm-soft); }
 
 /* Product detail */
 .back { margin-bottom: 20px; }
@@ -589,8 +602,8 @@ summary { cursor: pointer; font-weight: 560; }
   .market-bar { margin-bottom: 12px; }
   .market-bar h1 { font-size: 21px; }
   .market-bar h1 span { vertical-align: 2px; }
-  .sort { padding-left: 6px; gap: 2px; }
-  .sort select { font-size: 12px; padding: 0; }
+  .sort-trigger { gap: 4px; padding: 0 8px; font-size: 12px; }
+  .sort-trigger svg:first-child { display: none; }
   .products { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; }
   .product-body { padding: 8px 0 0; }
   .product-name { font-size: 14px; }
@@ -637,7 +650,10 @@ summary { cursor: pointer; font-weight: 560; }
   .order-sum { grid-column: 3; grid-row: 1; min-width: auto; }
   .cart-row { grid-template-columns: 52px minmax(0, 1fr) auto; }
   .cart-row .thumb.large { width: 52px; height: 52px; }
-  .cart-row .link { grid-column: 2; justify-self: start; }
+  .cart-list .cart-row { grid-template-columns: 52px minmax(0, 1fr) 40px; row-gap: 4px; }
+  .cart-list .cart-row .thumb { grid-row: span 2; }
+  .cart-list .cart-row > strong { grid-column: 2; }
+  .cart-list .remove-item { grid-column: 3; grid-row: 1 / 3; }
   .ledger-row { grid-template-columns: minmax(0, 1fr) auto; }
   .ledger-row small { grid-row: 2; }
   .modal { position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: none; border-radius: 18px 18px 0 0; padding: 0 16px calc(18px + env(safe-area-inset-bottom)); }
@@ -655,7 +671,6 @@ summary { cursor: pointer; font-weight: 560; }
   .form { gap: 10px; }
   .quick button { font-size: 13px; padding: 0; }
   .cart-row, .order-row { gap: 8px; }
-  .cart-row .link { min-height: 36px; }
   .finance-events li { grid-template-columns: minmax(0, 1fr) auto; }
   .finance-events li:has(.icon) > div { grid-row: span 2; }
   .finance-events li .icon { grid-column: 2; justify-self: end; }
@@ -674,7 +689,39 @@ summary { cursor: pointer; font-weight: 560; }
   .detail-spec { font-size: 15px; margin-top: 6px; }
   .detail-image { width: min(100%, 28dvh); }
 }
+@supports (appearance: base-select) {
+  .form select, .form select::picker(select) { appearance: base-select; }
+  .form select { align-items: center; }
+  .form select::picker(select) {
+    padding: 5px; margin-block: 4px; border: 1px solid var(--line); border-radius: var(--r-md);
+    box-shadow: var(--shadow); background: var(--paper); color: var(--ink);
+    transition: opacity .16s, transform .2s, display .2s allow-discrete, overlay .2s allow-discrete;
+  }
+  .form select:not(:open)::picker(select) { opacity: 0; transform: translateY(-5px); }
+  @starting-style {
+    .form select:open::picker(select) { opacity: 0; transform: translateY(-5px); }
+  }
+  .form select option { padding: 11px; border-radius: var(--r-sm); }
+  .form select option:hover { background: var(--surface); }
+  .form select option:checked { color: var(--pressed); background: var(--field); }
+}
 @media (prefers-reduced-motion: no-preference) {
+  .analytics > section { animation: flow-in .28s cubic-bezier(.2,.8,.25,1) backwards; }
+  .analytics > section:nth-child(3) { animation-delay: 35ms; }
+  .analytics > section:nth-child(n+4) { animation-delay: 65ms; }
+  @keyframes flow-in { from { opacity: 0; transform: translateY(-8px); } }
+  .bar-pair i { transform-origin: bottom; animation: bar-rise .4s cubic-bezier(.2,.85,.3,1) backwards; }
+  .bars i, .meter-track i { transform-origin: left; animation: bar-fill .4s cubic-bezier(.2,.85,.3,1) backwards; }
+  @keyframes bar-rise { from { transform: scaleY(.02); opacity: 0; } }
+  @keyframes bar-fill { from { transform: scaleX(.02); opacity: 0; } }
+  @supports (interpolate-size: allow-keywords) {
+    details { interpolate-size: allow-keywords; }
+    details::details-content {
+      block-size: 0; opacity: 0; overflow: clip;
+      transition: block-size .28s cubic-bezier(.2,.75,.3,1), opacity .2s, content-visibility .28s allow-discrete;
+    }
+    details[open]::details-content { block-size: auto; opacity: 1; }
+  }
   .main { animation: page-in .22s cubic-bezier(.2,.7,.25,1); }
   @keyframes page-in { from { opacity: .35; transform: translateY(8px); } }
 
@@ -704,6 +751,7 @@ summary { cursor: pointer; font-weight: 560; }
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .form select::picker(select) { transition: none; }
   *, *::before, *::after { animation: none !important; transition-duration: 0s !important; scroll-behavior: auto !important; }
 }
 @media (max-width: 359px) {

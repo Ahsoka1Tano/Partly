@@ -17,6 +17,24 @@ def action(client, route, payload, key=None):
     )
 
 
+def test_clear_cart_only_affects_current_user(tmp_path):
+    with TestClient(create_app(f"sqlite:///{tmp_path.as_posix()}/cart.sqlite3")) as client:
+        assert client.delete("/api/selections/cart").status_code == 401
+        client.post("/api/auth/demo").raise_for_status()
+        client.put("/api/selections/cart/1?selected=true").raise_for_status()
+        first = client.cookies.get("partly_session")
+        client.cookies.clear()
+        client.post("/api/auth/demo").raise_for_status()
+        for item in ["cart/1", "cart/2", "favorite/1"]:
+            client.put(f"/api/selections/{item}?selected=true").raise_for_status()
+        for _ in range(2):
+            client.delete("/api/selections/cart").raise_for_status()
+        assert client.get("/api/selections").json() == {"cart": [], "favorite": [1]}
+        client.cookies.clear()
+        client.cookies.set("partly_session", first)
+        assert client.get("/api/selections").json()["cart"] == [1]
+
+
 def test_demo_starts_with_available_limit(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     url = f"sqlite:///{tmp_path.as_posix()}/demo.sqlite3"
