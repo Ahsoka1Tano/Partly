@@ -66,7 +66,6 @@ body:has(.page-home, .page-catalog, .page-favorite, .page-product) { background:
 body:has(dialog[open]) { overflow: hidden; }
 svg { stroke-width: 1.85; }
 button, a { transition: color .16s, background-color .16s, border-color .16s; }
-button:active:enabled { transform: translateY(1px); }
 .main, dialog { overflow-wrap: anywhere; }
 .loading { display: flex; align-items: center; gap: 12px; }
 .loading::before, .thinking::before { content: ''; display: inline-block; width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
@@ -186,7 +185,11 @@ button:active:enabled { transform: translateY(1px); }
 .collection-image { display: block; width: 100%; height: auto; object-fit: cover; background: var(--surface); }
 .product-visual { display: block; border-radius: var(--r-lg); overflow: hidden; }
 .product-visual .product-image { transition: transform .3s ease; }
-@media (hover: hover) { .product:hover .product-visual .product-image { transform: scale(1.035); } }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .product { transition: transform .2s ease-out; }
+  .product:hover { transform: translateY(-3px); }
+  .product:hover .product-visual .product-image { transform: scale(1.025); }
+}
 .product-body { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto; padding: 10px 1px 0; }
 .price { font-weight: 690; font-size: 22px; letter-spacing: -.035em; line-height: 1.15; }
 .split { display: flex; align-items: center; gap: 7px; justify-self: start; background: transparent; border: 0; color: var(--accent); font-size: 14px; font-weight: 600; padding: 0 2px; min-height: 30px; }
@@ -400,7 +403,7 @@ summary { cursor: pointer; font-weight: 560; }
 .modal { width: min(480px, calc(100% - 24px)); max-height: calc(100dvh - 32px); padding: 26px; border: 0; border-radius: var(--r-xl); background: var(--paper); color: var(--ink); box-shadow: var(--shadow); overscroll-behavior: contain; }
 .modal-wide { width: min(640px, calc(100% - 24px)); }
 .modal::backdrop { background: color-mix(in srgb, var(--modal-tint), transparent); }
-.modal[open] { display: flex; flex-direction: column; overflow: hidden; animation: pop .22s ease-out; }
+.modal[open] { display: flex; flex-direction: column; overflow: hidden; }
 .modal-body, .category-options { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .modal-body { margin: -4px; padding: 4px; }
 @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.98); } }
@@ -670,6 +673,35 @@ summary { cursor: pointer; font-weight: 560; }
   .detail-split, .detail-body .fine, .detail-body section { order: 2; }
   .detail-spec { font-size: 15px; margin-top: 6px; }
   .detail-image { width: min(100%, 28dvh); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .main { animation: page-in .22s cubic-bezier(.2,.7,.25,1); }
+  @keyframes page-in { from { opacity: .35; transform: translateY(8px); } }
+
+  :is(button, a.button) {
+    transition: color .16s, background-color .16s, border-color .16s, scale .16s ease-out;
+  }
+  :is(button:enabled, a.button):active { scale: .975; transition-duration: .08s; }
+
+  dialog[open] {
+    --dialog-offset: translateY(10px) scale(.985);
+    transition: opacity .16s ease-out, transform .2s cubic-bezier(.2,.7,.25,1);
+  }
+  dialog[open]::backdrop { transition: opacity .16s ease-out; }
+  dialog[open][data-closing] {
+    opacity: 0;
+    transform: var(--dialog-offset);
+    pointer-events: none;
+    transition-duration: .13s;
+  }
+  dialog[data-closing]::backdrop { opacity: 0; transition-duration: .13s; }
+  @starting-style {
+    dialog[open] { opacity: 0; transform: var(--dialog-offset); }
+    dialog[open]::backdrop { opacity: 0; }
+  }
+  @media (max-width: 560px) {
+    dialog.modal[open] { --dialog-offset: translateY(22px); }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0s !important; scroll-behavior: auto !important; }

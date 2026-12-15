@@ -391,7 +391,7 @@ export function App() {
     </header>
     {categoriesOpen && <Categories categories={categories} current={category} onPick={resetCatalog} close={() => setCategoriesOpen(false)} />}
 
-    <main className={`wrapper main page-${selectedProduct ? 'product' : page}`}>
+    <main key={page} className={`wrapper main page-${selectedProduct ? 'product' : page}`}>
       {message && <p className="toast" role="status"><CircleCheck size={18} />{message}</p>}
       {error && !modal && <p className="error" role="alert"><CircleAlert size={18} />{error}</p>}
       {loading && <p className="muted loading" role="status">Загружаем Partly…</p>}
