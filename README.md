@@ -60,6 +60,8 @@ pnpm --dir frontend dev
 
 ### Аиша в Telegram
 
+[Mini App Аиши](https://partly.mooo.com/aisha/) открывается через «Бюджет» в чате с ботом. [Настройка сайта и API](docs/AISHA.md#запуск-на-de) выполняется отдельно от маркетплейса.
+
 1. Для совместного режима установите зависимости Partly и оригинальной Аиши. Задайте в окружении бота `PARTLY_AISHA_SCRIPT` (абсолютный путь к доверенному файлу `AI-Shared-Budget.py`), `BOT_TOKEN`, `DB_PATH` бюджета и настройки ИИ Аиши. При необходимости укажите `PARTLY_AISHA_PACKAGES` — каталог site-packages её совместимого окружения для графиков, PDF и XLSX. Без скрипта работает только меню Partly.
 2. В локальном `.env` Partly задайте `TELEGRAM_BOT_TOKEN` с тем же токеном Аиши, `TELEGRAM_BOT_USERNAME=AISharedBudgetBot`, `PARTLY_PUBLIC_URL` и абсолютный `PARTLY_DB_URL`. Храните базы бюджета и Partly раздельно. Не публикуйте секреты.
 3. Остановите отдельные процессы опроса обоих ботов. Перезапустите API и запустите из корня проекта `python -m partly.telegram` в виртуальном окружении. На DE совместный процесс запускает служба `hacaton`, прежняя `partly-telegram` отключена. Для обновления используйте `systemctl restart partly hacaton`.

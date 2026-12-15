@@ -1,7 +1,7 @@
 import {
   ArrowLeft, ArrowDownUp, ShoppingCart, Check, Bell, Bot, CalendarClock, ChevronRight, CircleAlert, CircleCheck,
   Grid2X2, Heart, House, Layers, LogOut, Package, Plus, Search,
-  Send, ShoppingBag, SlidersHorizontal, UserRound, Wallet, CreditCard,
+  ShoppingBag, SlidersHorizontal, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, ApiError, createIdempotentPost, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
@@ -553,8 +553,8 @@ export function App() {
             <div><h2>{user.name}</h2><p className="muted">{user.is_demo ? 'Демонстрационный профиль' : user.email}</p></div>
           </section>
           {(telegramEnabled || user.telegram_linked) && <section className="card">
-            <h2><Send size={19} /> Напоминания в Telegram</h2>
-            <p className="muted">{user.telegram_linked ? 'Бот подключён. Напоминания о платежах приходят в Telegram и остаются в Partly.' : 'Подключите бота, чтобы получать напоминания о платежах в Telegram.'}</p>
+            <h2><img className="aisha-logo" src="/aisha.jpg" width="44" height="44" alt="Аиша" /> Напоминания в Telegram</h2>
+            <p className="muted">{user.telegram_linked ? 'Аиша подключена. Напоминания о платежах приходят в Telegram и остаются в Partly.' : 'Подключите Аишу, чтобы получать напоминания о платежах в Telegram.'}</p>
             <div className="row-actions">
               {user.telegram_linked ? <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
                 await api('/telegram/link', 'DELETE'); setTelegramLink(''); setUser(await api<User>('/me'))

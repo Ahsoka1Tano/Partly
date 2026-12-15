@@ -383,6 +383,7 @@ summary { cursor: pointer; font-weight: 560; }
 .settings { display: grid; gap: 16px; max-width: 720px; }
 .profile { display: flex; align-items: center; gap: 18px; }
 .profile h2 { margin-bottom: 4px; }
+.aisha-logo { flex: none; border-radius: 50%; }
 .settings .card > p { margin-bottom: 16px; }
 
 /* Empty */
