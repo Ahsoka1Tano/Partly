@@ -79,16 +79,16 @@ def create_dispatcher(engine):
         if command.args:
             result = await asyncio.to_thread(bind, engine, command.args, message.chat.id)
             _, keyboard = await asyncio.to_thread(aisha.reply, engine, message.chat.id, "help")
-            await message.answer(f"Аиша · {result}", reply_markup=keyboard)
+            await message.answer(f"Аиша · {result}", reply_markup=keyboard, parse_mode=None)
             return
         text, keyboard = await asyncio.to_thread(aisha.reply, engine, message.chat.id, "help")
-        await message.answer(text, reply_markup=keyboard)
+        await message.answer(text, reply_markup=keyboard, parse_mode=None)
 
     @dispatcher.message(F.chat.type == ChatType.PRIVATE, F.text)
     async def request(message: Message):
         command = aisha.command_for(message.text)
         text, keyboard = await asyncio.to_thread(aisha.reply, engine, message.chat.id, command)
-        await message.answer(text, reply_markup=keyboard)
+        await message.answer(text, reply_markup=keyboard, parse_mode=None)
 
     @dispatcher.callback_query(F.data.startswith("aisha:"))
     async def edit_menu(callback: CallbackQuery):
@@ -100,7 +100,7 @@ def create_dispatcher(engine):
         command = callback.data.split(":", 1)[1]
         text, keyboard = await asyncio.to_thread(aisha.reply, engine, message.chat.id, command)
         try:
-            await message.edit_text(text, reply_markup=keyboard)
+            await message.edit_text(text, reply_markup=keyboard, parse_mode=None)
         except TelegramBadRequest as exc:
             if "message is not modified" not in exc.message.lower():
                 raise
@@ -118,6 +118,11 @@ async def poll():
     dispatcher = create_dispatcher(engine)
 
     try:
+        if script := getenv("PARTLY_AISHA_SCRIPT"):
+            from .aisha_bridge import run
+
+            await run(script, dispatcher, token)
+            return
         async with Bot(token) as bot:
             await bot.set_my_commands(aisha.COMMANDS, scope=BotCommandScopeAllPrivateChats())
             await dispatcher.start_polling(bot, close_bot_session=False)
