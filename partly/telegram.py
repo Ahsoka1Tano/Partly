@@ -7,12 +7,13 @@ from time import time
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import CommandObject, CommandStart
-from aiogram.types import Message
+from aiogram.types import BotCommandScopeAllPrivateChats, CallbackQuery, InlineKeyboardMarkup, Message
 from dotenv import load_dotenv
 from sqlalchemy import select
 
+from . import aisha
 from .auth import session_digest
 from .database import engine_from_env, initialize, transaction
 from .models import TelegramLink, User
@@ -40,12 +41,15 @@ def pairing_link(db, user, bot):
 
 
 def bind(engine, code, chat):
+    invalid = "Ссылка недействительна. Создайте новую в настройках Partly."
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{32}", code):
+        return invalid
     with transaction(engine, write=True) as db:
         link = db.scalar(
             select(TelegramLink).where(TelegramLink.digest == session_digest(code))
         )
         if not link or link.expires <= time():
-            return "Ссылка недействительна. Создайте новую в настройках Partly."
+            return invalid
         owner = db.scalar(select(User).where(User.telegram_chat == str(chat)))
         if owner and owner.id != link.user_id:
             return "Этот чат уже подключён к другому профилю Partly."
@@ -59,9 +63,49 @@ async def send_notice(chat, text):
     if token:
         try:
             async with Bot(token) as bot:
-                await bot.send_message(int(chat), text)
+                await bot.send_message(
+                    int(chat), f"Аиша · Partly\n\n{text}",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[aisha.site_button("payments")]]),
+                )
         except (TelegramAPIError, ValueError, TimeoutError, OSError) as error:
             logger.warning("Telegram delivery error (%s)", type(error).__name__)
+
+
+def create_dispatcher(engine):
+    dispatcher = Dispatcher()
+
+    @dispatcher.message(CommandStart(), F.chat.type == ChatType.PRIVATE)
+    async def start(message: Message, command: CommandObject):
+        if command.args:
+            result = await asyncio.to_thread(bind, engine, command.args, message.chat.id)
+            _, keyboard = await asyncio.to_thread(aisha.reply, engine, message.chat.id, "help")
+            await message.answer(f"Аиша · {result}", reply_markup=keyboard)
+            return
+        text, keyboard = await asyncio.to_thread(aisha.reply, engine, message.chat.id, "help")
+        await message.answer(text, reply_markup=keyboard)
+
+    @dispatcher.message(F.chat.type == ChatType.PRIVATE, F.text)
+    async def request(message: Message):
+        command = aisha.command_for(message.text)
+        text, keyboard = await asyncio.to_thread(aisha.reply, engine, message.chat.id, command)
+        await message.answer(text, reply_markup=keyboard)
+
+    @dispatcher.callback_query(F.data.startswith("aisha:"))
+    async def edit_menu(callback: CallbackQuery):
+        await callback.answer()
+        message = callback.message
+        if (not isinstance(message, Message) or message.chat.type != ChatType.PRIVATE
+                or callback.from_user.id != message.chat.id):
+            return
+        command = callback.data.split(":", 1)[1]
+        text, keyboard = await asyncio.to_thread(aisha.reply, engine, message.chat.id, command)
+        try:
+            await message.edit_text(text, reply_markup=keyboard)
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in exc.message.lower():
+                raise
+
+    return dispatcher
 
 
 async def poll():
@@ -71,21 +115,11 @@ async def poll():
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME")
     engine = engine_from_env()
     initialize(engine)
-    dispatcher = Dispatcher()
-
-    @dispatcher.message(CommandStart(), F.chat.type == ChatType.PRIVATE)
-    async def start(message: Message, command: CommandObject):
-        instruction = (
-            "Чтобы подключить уведомления, откройте ссылку из настроек Partly."
-        )
-        if command.args and len(command.args) == 32:
-            instruction = await asyncio.to_thread(
-                bind, engine, command.args, message.chat.id
-            )
-        await message.answer(instruction)
+    dispatcher = create_dispatcher(engine)
 
     try:
         async with Bot(token) as bot:
+            await bot.set_my_commands(aisha.COMMANDS, scope=BotCommandScopeAllPrivateChats())
             await dispatcher.start_polling(bot, close_bot_session=False)
     finally:
         engine.dispose()
