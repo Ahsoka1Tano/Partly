@@ -520,6 +520,15 @@ def create_app(url=None):
                 result[row.kind].append(row.product_id)
             return result
 
+    @app.delete("/api/selections/cart")
+    def clear_cart(token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            db.execute(delete(Selection).where(
+                Selection.user_id == user.id, Selection.kind == "cart"
+            ))
+            return {"cart": []}
+
     @app.put("/api/selections/{kind}/{product_id}")
     def selection(
         kind: Literal["cart", "favorite"],

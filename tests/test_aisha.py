@@ -1,13 +1,16 @@
 import asyncio
+import os
+import runpy
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from aiogram import Bot
+from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
 from aiogram.types import Update
 from fastapi.testclient import TestClient
 
 from partly import telegram
+from partly.aisha_bridge import install, mini_button
 from partly.database import build_engine
 from partly.main import create_app
 
@@ -29,6 +32,14 @@ class Outbox(BaseSession):
     async def stream_content(self, *args, **kwargs):
         raise AssertionError("Unexpected network access")
         yield
+
+
+def test_aisha_launch_paths(monkeypatch):
+    base = "https://partly.mooo.com/aisha/"
+    monkeypatch.setenv("TELEGRAM_BOT_USERNAME", "AISharedBudgetBot")
+    assert mini_button(base, 42).web_app.url == base
+    assert mini_button(base, -123).url == "https://t.me/AISharedBudgetBot?start=budget_n123"
+    assert mini_button(base, 42, "n123").web_app.url == base + "?tgWebAppStartParam=n123"
 
 
 def test_link_expiry_and_chat_ownership(tmp_path, monkeypatch):
@@ -56,6 +67,7 @@ def test_link_expiry_and_chat_ownership(tmp_path, monkeypatch):
 
 
 def test_aisha_private_menu_and_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARTLY_AISHA_WEB", "https://partly.mooo.com/aisha/")
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:offline")
     monkeypatch.setenv("TELEGRAM_BOT_USERNAME", "partly_test_bot")
@@ -63,7 +75,23 @@ def test_aisha_private_menu_and_lifecycle(tmp_path, monkeypatch):
     engine = build_engine(url)
     outbox = Outbox()
     bot = Bot("123456:offline", session=outbox)
-    dispatcher = telegram.create_dispatcher(engine)
+    if script := os.getenv("TEST_AISHA_SCRIPT"):
+        monkeypatch.setenv("DB_PATH", str(tmp_path / "budget.db"))
+        monkeypatch.setenv("BOT_TOKEN", "123456:offline")
+        legacy = runpy.run_path(script, run_name="aisha_budget")
+        legacy["init_db"]()
+        legacy["rename_member"](42, 42, "Тест", None)
+        dispatcher = legacy["dp"]
+    else:
+        dispatcher = Dispatcher()
+
+        @dispatcher.message()
+        async def original(message):
+            if message.text.startswith("Аиша"):
+                await message.answer("budget: " + message.text)
+
+        legacy = {"dp": dispatcher, "on_text": original}
+    install(legacy, telegram.create_dispatcher(engine))
     delivery_session = Outbox()
     monkeypatch.setattr("partly.telegram.Bot", lambda token: Bot(token, session=delivery_session))
 
@@ -98,6 +126,8 @@ def test_aisha_private_menu_and_lifecycle(tmp_path, monkeypatch):
         }).raise_for_status()
         link = client.post("/api/telegram/link").json()["url"]
         start = "/start " + parse_qs(urlsplit(link).query)["start"][0]
+        launch = send("/start budget_n123")
+        assert launch.reply_markup.inline_keyboard[0][0].web_app.url.endswith("=n123")
         assert send(start, -1) is None
         assert "Подключить Telegram" in send("/balance").text
         assert "подключён" in send(start).text
@@ -105,7 +135,13 @@ def test_aisha_private_menu_and_lifecycle(tmp_path, monkeypatch):
         assert "недействительна" in invalid.text
         assert invalid.reply_markup.inline_keyboard[0][0].url.endswith("#settings")
         assert "Подключить Telegram" in send("/balance", 43).text
-        menu = send("Аиша")
+        if script:
+            assert "Тест" in send("Аиша участники").text
+        else:
+            assert send("/budget").text == "budget: Аиша"
+            assert send("Аиша лимит").text == "budget: Аиша лимит"
+            assert send("Аиша итоги", -1).text == "budget: Аиша итоги"
+        menu = send("/partly")
         assert "Аиша" in menu.text
         assert menu.reply_markup.inline_keyboard[-1][0].url.startswith("https://")
         assert "25 000" in send("Аиша, баланс").text

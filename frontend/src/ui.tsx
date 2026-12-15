@@ -46,10 +46,30 @@ export function Ribbon({ parts, label }: { parts: Part[]; label?: string }) {
   </ol>
 }
 
-export function Modal({ title, children, close, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
-  const heading = useId()
+export function useDialog(onDismiss: () => void) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => { ref.current?.showModal() }, [])
+  useEffect(() => {
+    const dialog = ref.current
+    dialog?.showModal()
+    return () => dialog?.close()
+  }, [])
+
+  async function close() {
+    const dialog = ref.current
+    if (!dialog || dialog.hasAttribute('data-closing')) return
+    dialog.setAttribute('data-closing', '')
+    const motions = dialog.getAnimations?.() ?? []
+    if (motions.length) await Promise.allSettled(motions.map(motion => motion.finished))
+    if (dialog !== ref.current) return
+    dialog.removeAttribute('data-closing')
+    onDismiss()
+  }
+  return { ref, close }
+}
+
+export function Modal({ title, children, close: onDismiss, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
+  const heading = useId()
+  const { ref, close } = useDialog(onDismiss)
   return <dialog ref={ref} aria-labelledby={heading} className={`modal ${wide ? 'modal-wide' : ''}`}
     onClick={event => {
       if (event.target !== event.currentTarget) return

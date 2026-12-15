@@ -1,5 +1,5 @@
 import { Backpack, Diamond, Lamp, Mountain, Shield, Sparkles, Tent, Telescope, Volume2, Grid2X2, Headphones, Keyboard, Laptop, NotebookPen, Package, Shirt, Smartphone, Speaker, X } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useDialog } from './ui'
 import type { Product } from './api'
 
 const icons: Record<string, typeof Package> = {
@@ -26,15 +26,10 @@ export function diverseProducts(products: Product[]) {
   ).flat()
 }
 
-export function Categories({ categories, current, onPick, close }: {
+export function Categories({ categories, current, onPick, close: onDismiss }: {
   categories: string[]; current: string; onPick: (category: string) => void; close: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const element = dialog.current
-    element?.showModal()
-    return () => { element?.close() }
-  }, [])
+  const { ref: dialog, close } = useDialog(onDismiss)
 
   return <dialog id="market-categories" className="category-dialog" ref={dialog} aria-labelledby="market-categories-title"
     onCancel={(event) => { event.preventDefault(); close() }}
