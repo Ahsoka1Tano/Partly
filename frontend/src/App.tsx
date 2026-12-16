@@ -1,5 +1,5 @@
 import {
-  ArrowLeft, ShoppingCart, Check, Bell, Bot, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Trash2, X,
+  ArrowDownLeft, ArrowUpRight, ArrowLeft, ShoppingCart, Check, Bell, Bot, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Trash2, X,
   Grid2X2, Heart, House, Layers, LogOut, Package, Plus, Search,
   ShoppingBag, SlidersHorizontal, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
@@ -309,7 +309,7 @@ export function App() {
   const today = overview?.today ?? todayIso()
   const productById = (id: number) => products.find((p) => p.id === id)
   const orderTitle = (order: Order) => order.items.map((item) => item.name).join(', ')
-  const orderPayments = (order: Order) => overview?.payments.filter((p) => p.order_id === order.id) ?? []
+  const orderPayments = (orderId: number) => overview?.payments.filter((p) => p.order_id === orderId) ?? []
   const isSummary = financeTab === 'Обзор'
   const overdueCount = overview?.payments.filter((p) => p.status === 'overdue').length ?? 0
 
@@ -346,14 +346,14 @@ export function App() {
     return <div className={`pay-row ${payment.status}`} key={payment.id}>
       <time className="pay-date" dateTime={payment.due}><b>{date.getDate()}</b><small>{date.toLocaleDateString('ru-RU', { month: 'short' }).replace('.', '')}</small></time>
       {first && <ProductImage product={first} className="thumb" />}
-      <div className="pay-main"><strong>{order ? orderTitle(order) : 'Рассрочка'}</strong><small>Платёж {payment.number} из {order ? orderPayments(order).length : 4}</small></div>
+      <div className="pay-main"><strong>{order ? orderTitle(order) : 'Рассрочка'}</strong><small>Платёж {payment.number} из {order ? orderPayments(order.id).length : 4}</small></div>
       <div className="pay-end"><strong>{money(payment.amount)}</strong><span className={`status ${payment.status}`}>{statusLabels[payment.status]}</span></div>
       {actions && payment.status !== 'paid' && <button className={`button ${payment.status === 'overdue' ? 'danger' : 'ghost'} small`} disabled={pending} onClick={() => void pay(payment)}>Оплатить</button>}
     </div>
   }
 
   function installmentCard(order: Order) {
-    const rows = orderPayments(order)
+    const rows = orderPayments(order.id)
     const next = rows.find((p) => p.status !== 'paid')
     const done = order.paid >= order.total
     const first = productById(order.items[0]?.id)
@@ -363,7 +363,7 @@ export function App() {
         <div><h3>{orderTitle(order)}</h3><p className="muted">Оформлена {day(order.day)}</p></div>
         <div className="plan-total"><strong>{money(order.total)}</strong><small>{done ? 'Погашена' : `Осталось ${money(order.total - order.paid)}`}</small></div>
       </header>
-      <Ribbon parts={rows.map((p) => ({ amount: p.amount, due: p.due, status: p.status }))} label={`График платежей: ${orderTitle(order)}`} />
+      <Ribbon parts={rows} label={`График платежей: ${orderTitle(order)}`} />
       {!done && <div className="plan-actions">
         {next && <button className={`button ${next.status === 'overdue' ? 'danger' : 'primary'}`} disabled={pending} onClick={() => void pay(next)}>
           {next.status === 'overdue' ? 'Оплатить просроченный' : 'Оплатить следующий'}, {money(next.amount)}</button>}
@@ -403,8 +403,9 @@ export function App() {
           {key === 'home' && <span className="mobile-title">Главная</span>}
           {key === 'finance' && <span className="mobile-title">Финансы{overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</span>}
           {key === 'payments' && overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</a>)}
+        <a className="desktop-nav nav-orders" href="#orders" aria-current={page === 'orders' ? 'page' : undefined}><Package size={20} /><span>Заказы</span></a>
         <button className="mobile-nav mobile-categories" aria-controls="market-categories" aria-haspopup="dialog" aria-expanded={categoriesOpen} onClick={() => setCategoriesOpen(!categoriesOpen)}><Grid2X2 size={18} /><span>Категории</span></button>
-        <a className="mobile-nav mobile-cart counted" href="#cart" aria-current={page === 'cart' ? 'page' : undefined}><ShoppingBag size={18} /><span>Корзина</span>{cart.length > 0 && <b className="count-badge">{cart.length}</b>}</a>
+        <a className="mobile-nav mobile-cart counted" href="#cart" aria-current={page === 'cart' ? 'page' : undefined}><ShoppingBag size={18} /><span>Корзина</span>{cart.length > 0 && <b className="count-badge" key={cart.length}>{cart.length}</b>}</a>
         <a className="mobile-nav mobile-profile" href="#settings" aria-current={page === 'settings' ? 'page' : undefined}><UserRound size={18} /><span>Профиль</span></a>
       </div></nav>
       <div className="wrapper top-inner">
@@ -418,16 +419,15 @@ export function App() {
           <button type="submit" aria-label="Найти товары"><Search size={20} /></button>
         </form>
         <div className="top-actions">
-          <a className="top-shortcut desktop-shortcut" href="#orders" aria-current={page === 'orders' ? 'page' : undefined}><Package size={20} /><span>Заказы</span></a>
           <a className="top-shortcut" href="#favorite" aria-current={page === 'favorite' ? 'page' : undefined} aria-label="Избранное"><Heart size={20} /><span>Избранное</span></a>
-          <a className="top-shortcut counted desktop-shortcut" href="#cart" aria-current={page === 'cart' ? 'page' : undefined} aria-label={`Корзина, товаров: ${cart.length}`}><ShoppingBag size={20} /><span>Корзина</span>{cart.length > 0 && <span className="count-badge">{cart.length}</span>}</a>
+          <a className="top-shortcut counted desktop-shortcut" href="#cart" aria-current={page === 'cart' ? 'page' : undefined} aria-label={`Корзина, товаров: ${cart.length}`}><ShoppingBag size={20} /><span>Корзина</span>{cart.length > 0 && <span className="count-badge" key={cart.length}>{cart.length}</span>}</a>
           <a className="top-shortcut counted" href="#notices" aria-current={page === 'notices' ? 'page' : undefined} aria-label={`Уведомления, непрочитанных: ${unread}`}><Bell size={20} /><span>Уведомления</span>{unread > 0 && <span className="count-badge">{unread}</span>}</a>
           {user ? <a className="top-shortcut desktop-shortcut" href="#settings" aria-current={page === 'settings' ? 'page' : undefined} aria-label="Профиль"><UserRound size={20} /><span>Профиль</span></a>
             : <button className="top-shortcut desktop-shortcut" onClick={() => setModal('account')}><UserRound size={20} /><span>Войти</span></button>}
         </div>
       </div>
     </header>
-    {categoriesOpen && <Categories categories={categories} current={category} onPick={resetCatalog} close={() => setCategoriesOpen(false)} />}
+    {categoriesOpen && <Categories products={products} categories={categories} current={category} onPick={resetCatalog} close={() => setCategoriesOpen(false)} />}
 
     <main key={page} className={`wrapper main page-${selectedProduct ? 'product' : page}`}>
       {message && <p className="toast" role="status"><CircleCheck size={18} />{message}</p>}
@@ -437,6 +437,7 @@ export function App() {
       {(page === 'home' || page === 'catalog') && !loading && <section aria-labelledby="market-title">
         <div className="market-bar">
           <h1 id="market-title">{category || (search.trim() ? `Поиск «${search}»` : 'Все товары')} <span>{visible.length}</span></h1>
+          {(category || search.trim()) && <button className="clear-filter" onClick={() => resetCatalog()}><X size={15} />Сбросить</button>}
           <SortMenu value={sort} onChange={setSort} />
         </div>
         {page === 'catalog' && !visible.length && emptyState(Search, 'Ничего не нашлось. Попробуйте другое слово или выберите все товары.', { label: 'Показать все товары', onClick: () => resetCatalog() })}
@@ -477,8 +478,8 @@ export function App() {
         <div className="page-heading"><h1>{heading}</h1>
           {user && page === 'cart' && cart.length > 0 && <button className="link clear-cart" disabled={pending}
             onClick={() => { setError(''); setModal('clear') }}><Trash2 size={16} />Очистить корзину</button>}
-          {overview && page === 'payments' && <p className="muted">Осталось оплатить {money(overview.debt)}</p>}
-          {overview && page === 'installments' && <p className="muted">Лимит для новых покупок {money(overview.limit)}</p>}
+          {overview && page === 'payments' && <p className="muted">Осталось оплатить <strong>{money(overview.debt)}</strong></p>}
+          {overview && page === 'installments' && <p className="muted">Лимит для новых покупок <strong>{money(overview.limit)}</strong></p>}
         </div>
         {!user && !loading && emptyState(UserRound, 'Войдите, чтобы открыть этот раздел.', { label: 'Войти', onClick: () => setModal('account') })}
         {user && page === 'favorite' && <>{!selections.favorite.length && emptyState(Heart, 'Здесь появятся товары, отмеченные сердцем.', { label: 'Начать покупки', onClick: () => resetCatalog() })}<div className="products">{products.filter((p) => selections.favorite.includes(p.id)).map(productCard)}</div></>}
@@ -537,22 +538,25 @@ export function App() {
           {isSummary && <>
             <section className="wallet">
               <span><Wallet size={19} />Виртуальный баланс</span>
-              <strong>{money(overview.balance)}</strong>
+              <strong key={overview.balance} className={money(overview.balance).length > 11 ? 'wide-balance' : undefined}>{money(overview.balance)}</strong>
               <button className="button" onClick={() => { setError(''); setModal('topup') }}><Plus size={18} />Пополнить</button>
             </section>
             <section className="credit card">
               <button onClick={() => setModal('limit')}>
-                <span><CreditCard />Лимит частями</span><strong>{money(overview.limit)}</strong>
+                <span><CreditCard />Лимит частями</span><strong key={overview.limit}>{money(overview.limit)}</strong>
                 <small>Расчёт лимита <ChevronRight size={15} /></small>
               </button>
               <a href="#installments">
-                <span><Layers />Долг по рассрочкам</span><strong>{money(overview.debt)}</strong>
+                <span><Layers />Долг по рассрочкам</span><strong key={overview.debt}>{money(overview.debt)}</strong>
                 <small>Мои рассрочки <ChevronRight size={15} /></small>
               </a>
             </section>
             <section className="card span-2 nearest">
               <div className="section-heading"><h2>{overdueCount ? 'Просрочено' : 'Ближайший платёж'}</h2><a className="link" href="#payments">Все платежи <ChevronRight size={16} /></a></div>
-              {overview.next_payment ? paymentRow(overview.next_payment) : <p className="muted">Предстоящих платежей нет</p>}
+              {overview.next_payment ? <>
+                {paymentRow(overview.next_payment)}
+                <Ribbon parts={orderPayments(overview.next_payment.order_id)} />
+              </> : <p className="muted"><CalendarClock size={20} />Предстоящих платежей нет</p>}
             </section>
           </>}
           {(isSummary || financeTab === 'Календарь') && <FinancialProfile today={overview.today} refreshed={refresh} compact={isSummary} />}
@@ -572,7 +576,7 @@ export function App() {
               {isSummary && <button className="link" onClick={() => { setFinanceTab('Операции'); window.scrollTo(0, 0) }}>Все <ChevronRight size={16} /></button>}
             </div>
             {overview.transactions.length ? <div className="ledger">{overview.transactions.slice(0, isSummary ? 4 : undefined).map((t) => <div className="ledger-row" key={t.id}>
-              <span>{ledgerLabels[t.kind] ?? t.kind}</span><small className="muted">{day(t.day)}</small>
+              <span>{t.amount > 0 ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}{ledgerLabels[t.kind] ?? t.kind}</span><small className="muted">{day(t.day)}</small>
               <strong className={t.amount > 0 ? 'plus' : ''}>{t.amount > 0 ? '+' : ''}{money(t.amount)}</strong>
             </div>)}</div> : <p className="muted">Операций пока нет.</p>}
           </section>}

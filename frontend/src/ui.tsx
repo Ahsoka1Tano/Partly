@@ -107,7 +107,7 @@ export function BudgetCalendar({ forecast }: Pick<Overview, 'forecast'>) {
       </button>)}
     </div>
     <div className="budget-detail" aria-live="polite">
-      <div><span>Остаток на {day(current.day)}</span><strong>{money(current.cash)}</strong></div>
+      <div><span>Остаток на {day(current.day)}</span><strong key={current.day}>{money(current.cash)}</strong></div>
       <div><span>Расходы к этой дате</span><b>{money(current.expenses + forecast.reserved_expenses)}</b></div>
       <div><span>Долги к этой дате</span><b>{money(current.debts)}</b></div>
       <div><span>Резерв</span><b>{money(current.reserve)}</b></div>

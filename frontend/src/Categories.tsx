@@ -26,8 +26,8 @@ export function diverseProducts(products: Product[]) {
   ).flat()
 }
 
-export function Categories({ categories, current, onPick, close: onDismiss }: {
-  categories: string[]; current: string; onPick: (category: string) => void; close: () => void
+export function Categories({ categories, products, current, onPick, close: onDismiss }: {
+  categories: string[]; products: Product[]; current: string; onPick: (category: string) => void; close: () => void
 }) {
   const { ref: dialog, close } = useDialog(onDismiss)
 
@@ -41,8 +41,10 @@ export function Categories({ categories, current, onPick, close: onDismiss }: {
       <ul className="category-options">
         {['', ...categories].map((name) => {
           const Icon = name ? icons[name] ?? Package : Grid2X2
-          return <li key={name}><button aria-pressed={name === current} onClick={() => onPick(name)}>
-            <Icon size={18} /><span>{name || 'Все товары'}</span>
+          const count = name ? products.filter(product => product.category === name).length : products.length
+          const label = name || 'Все товары'
+          return <li key={name}><button aria-label={`${label} · ${count}`} aria-pressed={name === current} onClick={() => onPick(name)}>
+            <Icon size={18} /><span>{label}</span><small>{count}</small>
           </button></li>
         })}
       </ul>
