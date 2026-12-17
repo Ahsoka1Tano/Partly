@@ -31,7 +31,7 @@ from .finance import (
     pay,
     payment_row,
     post,
-    profile,
+    purchase_profile,
     today,
 )
 from .models import (
@@ -542,9 +542,11 @@ def create_app(url=None):
             user = current_user(db, token)
             user_id, day = user.id, today(db)
             items = items_for(db, data.product_ids)
-            snapshot = profile(db, user_id)
+            snapshot, past_due = purchase_profile(db, user_id)
         total = sum(item["price"] for item in items)
-        agent = UNDERWRITER.invoke({"profile": snapshot, "price": total})
+        agent = UNDERWRITER.invoke(
+            {"profile": snapshot, "price": total, "past_due": past_due}
+        )
         result = {
             **agent["decision"],
             "text": agent["text"],
