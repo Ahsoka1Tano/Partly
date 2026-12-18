@@ -48,6 +48,30 @@ def upgrade_schema(connection):
             if name not in existing:
                 connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
+    if "exported" not in {column["name"] for column in inspector.get_columns("posting_details")}:
+        # Older links may refer to pre-existing Aisha operations. Never delete
+        # them during a rewind unless Partly explicitly recorded the export.
+        connection.exec_driver_sql(
+            "ALTER TABLE posting_details ADD COLUMN exported BOOLEAN NOT NULL DEFAULT 0"
+        )
+        if inspector.has_table("event_categories"):
+            connection.exec_driver_sql("""
+                UPDATE profile_events SET category = (
+                    SELECT category FROM event_categories WHERE event_id = profile_events.id
+                ) WHERE category IS NULL AND id IN (SELECT event_id FROM event_categories)
+            """)
+        connection.exec_driver_sql("""
+            UPDATE profile_events SET kind = 'expense', mandatory = 0 WHERE kind = 'optional'
+        """)
+        connection.exec_driver_sql("""
+            UPDATE profile_events SET category = (
+                SELECT category FROM posting_details
+                WHERE event_id = profile_events.id AND category IS NOT NULL
+                ORDER BY ledger_id DESC LIMIT 1
+            ) WHERE category IS NULL AND status = 'recorded'
+                AND id IN (SELECT event_id FROM posting_details WHERE category IS NOT NULL)
+        """)
+
     # SQLite cannot relax NOT NULL on installment_id with ADD COLUMN.
     if "order_id" not in {column["name"] for column in inspector.get_columns("notices")}:
         sequence = connection.exec_driver_sql(
