@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 310 160" fill="none">
+  <defs>
+    <linearGradient id="stroke" x1="0" x2="1" y1="0" y2=".5">
+      <stop stop-color="#148440"/>
+      <stop offset=".55" stop-color="#00b994"/>
+      <stop offset="1" stop-color="#3fb12b"/>
+    </linearGradient>
+    <g id="loop" stroke="url(#stroke)" stroke-width="1.2">
+      <ellipse cx="198" cy="80" rx="150" ry="56"/>
+      <ellipse cx="198" cy="80" rx="150" ry="56" transform="rotate(3 198 80)"/>
+      <ellipse cx="198" cy="80" rx="150" ry="56" transform="rotate(6 198 80)"/>
+      <ellipse cx="198" cy="80" rx="150" ry="56" transform="rotate(9 198 80)"/>
+    </g>
+  </defs>
+  <g transform="translate(2 12) rotate(-64 198 80)">
+    <use href="#loop"/>
+    <use href="#loop" transform="rotate(12 198 80)"/>
+    <use href="#loop" transform="rotate(24 198 80)"/>
+    <use href="#loop" transform="rotate(36 198 80)"/>
+    <use href="#loop" transform="rotate(48 198 80)"/>
+    <use href="#loop" transform="rotate(60 198 80)"/>
+    <use href="#loop" transform="rotate(72 198 80)"/>
+    <use href="#loop" transform="rotate(84 198 80)"/>
+  </g>
+</svg>

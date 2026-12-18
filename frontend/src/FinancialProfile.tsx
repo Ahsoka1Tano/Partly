@@ -1,26 +1,16 @@
-import { CalendarDays, Pencil, Plus } from 'lucide-react'
+import { CalendarDays, Plus, Check, Clock3, ChevronRight } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, createIdempotentPost, day, money } from './api'
+import { api, createIdempotentPost, day, money, type Overview } from './api'
 import { addDays, Modal } from './ui'
+import { Agenda, History, kinds, statuses, frequencies, nextDate, type CalendarEvent as Event } from './FinanceViews'
 
 const route = '/financial-profile'
-const kinds = {
-  income: 'Регулярный доход', additional: 'Разовое поступление',
-  expense: 'Обязательный расход', savings: 'Ликвидные накопления', debt: 'Внешний долг',
-}
-const frequencies = { once: 'Один раз', weekly: 'Каждую неделю', monthly: 'Каждый месяц' }
-const statuses = { planned: 'Предварительный план', confirmed: 'Подтверждено в песочнице', recorded: 'Фактическая операция' }
-const expenseStatuses = { planned: 'Уточнить позже', confirmed: 'Запланировать на дату', recorded: 'Списать сегодня' }
 const expenseHints = {
   planned: 'Расход сохранится как неподтверждённое обязательство.',
   confirmed: 'Расход попадёт в календарь. Сейчас сумма не спишется.',
   recorded: 'Сумма спишется с виртуального кошелька и появится в истории.',
 }
 
-type Event = {
-  id: number; label: string; kind: keyof typeof kinds; amount: number; day: string
-  frequency: keyof typeof frequencies; status: keyof typeof statuses; settled_on: string | null; locked: boolean
-}
 type FinancialProfile = {
   today: string; income: number | null; monthly_expenses: number | null
   obligations_complete: boolean; events: Event[]
@@ -37,16 +27,27 @@ function kopecks(value: FormDataEntryValue | null) {
   return result
 }
 
-function EventForm({ event, expenseMode, today, save, pending, error }: {
-  event: Event | null; expenseMode: boolean; today: string; save: (data: FormData) => Promise<void>; pending: boolean; error: string
+function EventForm({ event, expenseMode, today, initialDay, save, pending, error }: {
+  event: Event | null; expenseMode: boolean; today: string; initialDay: string | null; save: (data: FormData) => Promise<void>; pending: boolean; error: string
 }) {
   const [status, setStatus] = useState(event?.status ?? 'confirmed')
-  const [date, setDate] = useState(event && event.day > today ? event.day : addDays(today, 1))
+  const [confirmed, setConfirmed] = useState(event?.status !== 'planned')
+  const [kind, setKind] = useState<Event['kind']>(event?.kind ?? (expenseMode ? 'expense' : 'income'))
+  const expense = kind === 'expense'
+  const firstDay = event ? nextDate(event, addDays(today, 1)) : initialDay
+  const [date, setDate] = useState(firstDay && firstDay > today ? firstDay : addDays(today, 1))
   const [frequency, setFrequency] = useState(event?.frequency ?? 'once')
   const actual = status === 'recorded'
   return <form className="form" onSubmit={(e) => { e.preventDefault(); void save(new FormData(e.currentTarget)) }}>
-    <label>Название<input name="label" required maxLength={80} defaultValue={event?.label} placeholder={expenseMode ? 'Например, оплата интернета' : 'Например, стипендия'} /></label>
-    {expenseMode ? <input type="hidden" name="kind" value="expense" /> : <label>Вид события<select name="kind" defaultValue={event?.kind ?? 'income'}>
+    {expense && <div className="expense-mode" role="group" aria-label="Когда учесть расход">
+      <button type="button" aria-pressed={!actual} onClick={() => { if (actual) setStatus(confirmed ? 'confirmed' : 'planned') }}>
+        <Clock3 size={18} />Запланированный</button>
+      <button type="button" disabled={!!event && event.frequency !== 'once'} aria-pressed={actual} onClick={() => setStatus('recorded')}>
+        <Check size={18} />Фактический</button>
+    </div>}
+    {expense && <p className="muted fine" aria-live="polite">{expenseHints[status]}</p>}
+    <label>Название<input name="label" required maxLength={80} defaultValue={event?.label} placeholder={expense ? 'Например, оплата интернета' : 'Например, стипендия'} /></label>
+    {expenseMode ? <input type="hidden" name="kind" value="expense" /> : <label>Вид события<select name="kind" value={kind} onChange={e => setKind(e.target.value as Event['kind'])}>
       {Object.entries(kinds).map(([key, title]) => <option value={key} key={key}>{title}</option>)}
     </select></label>}
     <div className="finance-fields">
@@ -54,24 +55,37 @@ function EventForm({ event, expenseMode, today, save, pending, error }: {
       <label>Дата<input name="day" type="date" min={actual ? today : addDays(today, 1)} max={actual ? today : '9999-12-31'}
         value={actual ? today : date} readOnly={actual} required onChange={(e) => setDate(e.target.value)} /></label>
     </div>
-    <label>{expenseMode ? 'Когда учесть расход' : 'Статус'}<select name="status" value={status} onChange={(e) => setStatus(e.target.value as Event['status'])}>
-      {Object.entries(expenseMode ? expenseStatuses : statuses).filter(([key]) => key !== 'recorded' || !event || event.frequency === 'once').map(([key, title]) =>
+    {expense ? <>
+      <input type="hidden" name="status" value={status} />
+      <fieldset className="expense-kind"><legend>Тип расхода</legend>
+        <label><input type="radio" checked readOnly />Обязательный</label>
+        <label><input type="radio" disabled />Необязательный</label>
+        <p className="fine muted">Пока можно добавить только обязательные расходы.</p>
+      </fieldset>
+      {!actual && <label className="confirm-plan"><input type="checkbox" checked={status === 'confirmed'}
+        onChange={e => { setConfirmed(e.target.checked); setStatus(e.target.checked ? 'confirmed' : 'planned') }} />Подтвердить списание в указанную дату</label>}
+    </> : <label>Статус<select name="status" value={status} onChange={(e) => setStatus(e.target.value as Event['status'])}>
+      {Object.entries(statuses).filter(([key]) => key !== 'recorded' || !event || event.frequency === 'once').map(([key, title]) =>
         <option value={key} key={key}>{title}</option>)}
-    </select></label>
+    </select></label>}
     {actual ? <input type="hidden" name="frequency" value="once" /> : <label>Периодичность<select name="frequency" value={frequency} onChange={(e) => setFrequency(e.target.value as Event['frequency'])}>
       {Object.entries(frequencies).map(([key, title]) => <option value={key} key={key}>{title}</option>)}
     </select></label>}
-    <p className="muted fine">{expenseMode
-      ? expenseHints[status]
-      : actual
+    {!expense && <p className="muted fine">{actual
       ? 'Операция изменит виртуальный баланс сегодня и сохранится в истории.'
-      : 'Подтверждение относится к виртуальному календарю. Предварительный план не зачисляется на кошелёк.'}</p>
+      : 'Подтверждение относится к виртуальному календарю. Предварительный план не зачисляется на кошелёк.'}</p>}
+    {event && <p className="muted fine">{event.frequency !== 'once' && 'Изменения затронут всю серию с выбранной даты. '}Удаление записей пока недоступно.</p>}
     {error && <p className="error" role="alert">{error}</p>}
-    <button className="button primary" disabled={pending}>{expenseMode ? actual ? 'Списать с баланса' : 'Сохранить расход' : 'Сохранить событие'}</button>
+    <button className="button primary" disabled={pending}>{expense ? actual ? 'Списать с баланса' : 'Сохранить расход' : 'Сохранить событие'}</button>
   </form>
 }
 
-export function FinancialProfile({ today, refreshed, compact }: { today: string; compact: boolean; refreshed: () => Promise<void> }) {
+export function FinancialProfile({ overview, refreshed, tab, openTab }: {
+  overview: Overview; refreshed: () => Promise<void>; tab: string; openTab: (tab: 'Операции' | 'Календарь') => void
+}) {
+  const { today } = overview
+  const compact = tab === 'Обзор'
+  const [selected, select] = useState<string | null>(null)
   const [data, setData] = useState<FinancialProfile | null>(null)
   const [edit, setEdit] = useState<Event | 'expense' | 'new' | null>(null)
   const editingEvent = typeof edit === 'object' ? edit : null
@@ -88,12 +102,19 @@ export function FinancialProfile({ today, refreshed, compact }: { today: string;
     return () => { active = false }
   }, [today])
 
+  useEffect(() => {
+    if (!notice) return
+    const timeout = window.setTimeout(() => setNotice(''), 3500)
+    return () => window.clearTimeout(timeout)
+  }, [notice])
+
   async function save(work: () => Promise<unknown>) {
     setPending(true); setError(''); setNotice('')
     try {
       await work()
+      if (edit) select(null)
       setEdit(null)
-      setNotice('Финансовый профиль обновлён')
+      setNotice(edit ? 'Запись сохранена' : 'Финансовый профиль обновлён')
       const [next] = await Promise.all([api<FinancialProfile>(route), refreshed()])
       setData(next)
     } catch (problem) {
@@ -124,19 +145,26 @@ export function FinancialProfile({ today, refreshed, compact }: { today: string;
     void save(() => api(path, 'POST', undefined, crypto.randomUUID()))
   }
 
-  return <section className={compact ? 'card calendar compact' : 'card calendar span-2'} aria-labelledby="financial-profile-title">
-    <div className="section-heading">
-      <h2 id="financial-profile-title"><CalendarDays size={20} /> Финансовый календарь</h2>
-      <time className="muted">{day(today)}</time>
+  const history = <History overview={overview} events={data?.events ?? []} compact={compact} showAll={() => openTab('Операции')} />
+  if (tab === 'Операции') return <>{error && <p className="error span-2" role="alert">{error}</p>}{history}</>
+  return <><section className={compact ? 'card calendar compact' : 'card calendar span-2'} aria-labelledby="financial-profile-title">
+    <div className="calendar-tools">
+      <div className="section-heading">
+        <h2 id="financial-profile-title"><CalendarDays size={20} /> {compact ? 'Календарь' : 'Финансовый календарь'}</h2>
+        {compact ? <button className="link" onClick={() => { select(null); openTab('Календарь') }}>Все планы <ChevronRight size={16} /></button>
+          : <time className="muted" dateTime={today}>{day(today)}</time>}
+      </div>
+      {data && <div className="row-actions">
+        <button className="button primary small" aria-label="Добавить расход" disabled={pending} onClick={() => { setError(''); setEdit('expense') }}><Plus size={17} />Расход</button>
+        <button className="button ghost small" aria-label="Добавить событие" disabled={pending} onClick={() => { setError(''); setEdit('new') }}><Plus size={17} />Событие</button>
+      </div>}
     </div>
-    {data && <div className="row-actions">
-      <button className="button primary small" aria-label="Добавить расход" disabled={pending} onClick={() => { setError(''); setEdit('expense') }}><Plus size={17} />Расход</button>
-      <button className="button ghost small" aria-label="Добавить событие" disabled={pending} onClick={() => { setError(''); setEdit('new') }}><Plus size={17} />Событие</button>
-    </div>}
-    {notice && <p className="muted" role="status">{notice}</p>}
+    {notice && <p className="save-notice" role="status">{notice}</p>}
     {error && !edit && <p className="error" role="alert">{error}</p>}
     {!data && !error && <p className="muted">Загружаем календарь…</p>}
     {data && <>
+      {!compact && <Agenda overview={overview} events={data.events} pending={pending} selected={selected} select={select}
+        edit={event => { setError(''); setEdit(event) }} />}
       <details className="finance-baseline">
         <summary>Базовый ежемесячный план</summary>
         <form className="form" key={JSON.stringify([data.income, data.monthly_expenses, data.obligations_complete])} onSubmit={settings}>
@@ -149,20 +177,11 @@ export function FinancialProfile({ today, refreshed, compact }: { today: string;
           <button className="button ghost small" disabled={pending}>Сохранить базовый план</button>
         </form>
       </details>
-      {!compact && (data.events.length ? <ul className="finance-events" aria-label="События финансового календаря">
-        {data.events.map((event) => <li key={event.id}>
-          <div><strong>{event.label}</strong><small>{day(event.day)} · {frequencies[event.frequency]}</small>
-            <small>{kinds[event.kind]}</small>
-            <small>{event.settled_on ? `Проведено ${day(event.settled_on)}` : statuses[event.status]}</small></div>
-          <b className={event.kind}>{money(event.amount)}</b>
-          {!event.locked && <button className="icon" aria-label={`Изменить: ${event.label}`} onClick={() => { setError(''); setEdit(event) }}><Pencil size={17} /></button>}
-        </li>)}
-      </ul> : <p className="muted">Добавьте доходы, расходы, накопления или внешние обязательства.</p>)}
       {!!data.pending_obligations.length && <div className="pending-obligations">
         <h3>Неоплаченные обязательства</h3>
         <ul className="finance-events">{data.pending_obligations.map((obligation) => (
           <li key={`${obligation.event_id}:${obligation.day}`}>
-            <div><strong>{kinds[obligation.kind]}</strong>
+            <div><strong>{data.events.find(event => event.id === obligation.event_id)?.label ?? kinds[obligation.kind]}</strong>
               <small>{day(obligation.day)} · {obligation.confirmed ? 'Ожидает оплаты' : 'Требует подтверждения'}</small></div>
             <b>{money(obligation.amount)}</b>
             <button className="button ghost small" disabled={pending} onClick={() => pay(obligation)}>Оплатить</button>
@@ -170,8 +189,8 @@ export function FinancialProfile({ today, refreshed, compact }: { today: string;
         ))}</ul>
       </div>}
       {edit && <Modal title={editingEvent ? 'Изменить событие' : edit === 'expense' ? 'Добавить расход' : 'Добавить событие'} close={() => { if (!pending) { setEdit(null); setError('') } }}>
-        <EventForm event={editingEvent} expenseMode={edit === 'expense'} today={data.today} pending={pending} error={error} save={saveEvent} />
+        <EventForm event={editingEvent} expenseMode={edit === 'expense'} initialDay={compact ? null : selected} today={data.today} pending={pending} error={error} save={saveEvent} />
       </Modal>}
     </>}
-  </section>
+  </section>{compact && history}</>
 }
