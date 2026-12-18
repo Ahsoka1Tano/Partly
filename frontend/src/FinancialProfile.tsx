@@ -33,6 +33,7 @@ function EventForm({ event, expenseMode, today, initialDay, save, pending, error
   const [status, setStatus] = useState(event?.status ?? 'confirmed')
   const [confirmed, setConfirmed] = useState(event?.status !== 'planned')
   const [kind, setKind] = useState<Event['kind']>(event?.kind ?? (expenseMode ? 'expense' : 'income'))
+  const [mandatory, setMandatory] = useState(event?.mandatory ?? true)
   const expense = kind === 'expense'
   const firstDay = event ? nextDate(event, addDays(today, 1)) : initialDay
   const [date, setDate] = useState(firstDay && firstDay > today ? firstDay : addDays(today, 1))
@@ -45,7 +46,7 @@ function EventForm({ event, expenseMode, today, initialDay, save, pending, error
       <button type="button" disabled={!!event && event.frequency !== 'once'} aria-pressed={actual} onClick={() => setStatus('recorded')}>
         <Check size={18} />Фактический</button>
     </div>}
-    {expense && <p className="muted fine" aria-live="polite">{expenseHints[status]}</p>}
+    {expense && <p className="muted fine" aria-live="polite">{!mandatory && status === 'planned' ? 'План сохранится без резервирования денег.' : expenseHints[status]}</p>}
     <label>Название<input name="label" required maxLength={80} defaultValue={event?.label} placeholder={expense ? 'Например, оплата интернета' : 'Например, стипендия'} /></label>
     {expenseMode ? <input type="hidden" name="kind" value="expense" /> : <label>Вид события<select name="kind" value={kind} onChange={e => setKind(e.target.value as Event['kind'])}>
       {Object.entries(kinds).map(([key, title]) => <option value={key} key={key}>{title}</option>)}
@@ -58,9 +59,9 @@ function EventForm({ event, expenseMode, today, initialDay, save, pending, error
     {expense ? <>
       <input type="hidden" name="status" value={status} />
       <fieldset className="expense-kind"><legend>Тип расхода</legend>
-        <label><input type="radio" checked readOnly />Обязательный</label>
-        <label><input type="radio" disabled />Необязательный</label>
-        <p className="fine muted">Пока можно добавить только обязательные расходы.</p>
+        <label><input type="radio" name="mandatory" value="true" checked={mandatory} onChange={() => setMandatory(true)} />Обязательный</label>
+        <label><input type="radio" name="mandatory" value="false" checked={!mandatory} onChange={() => setMandatory(false)} />Необязательный</label>
+        <p className="fine muted">Необязательные расходы меняют лимит после списания.</p>
       </fieldset>
       {!actual && <label className="confirm-plan"><input type="checkbox" checked={status === 'confirmed'}
         onChange={e => { setConfirmed(e.target.checked); setStatus(e.target.checked ? 'confirmed' : 'planned') }} />Подтвердить списание в указанную дату</label>}
@@ -108,7 +109,7 @@ export function FinancialProfile({ overview, refreshed, tab, openTab }: {
     return () => window.clearTimeout(timeout)
   }, [notice])
 
-  async function save(work: () => Promise<unknown>) {
+  async function save(work: () => Promise<unknown>, destination?: 'Календарь' | 'Операции') {
     setPending(true); setError(''); setNotice('')
     try {
       await work()
@@ -117,6 +118,7 @@ export function FinancialProfile({ overview, refreshed, tab, openTab }: {
       setNotice(edit ? 'Запись сохранена' : 'Финансовый профиль обновлён')
       const [next] = await Promise.all([api<FinancialProfile>(route), refreshed()])
       setData(next)
+      if (destination) openTab(destination)
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Не удалось сохранить')
     } finally { setPending(false) }
@@ -133,10 +135,13 @@ export function FinancialProfile({ overview, refreshed, tab, openTab }: {
 
   function saveEvent(form: FormData) {
     return save(async () => {
-      const payload = { ...Object.fromEntries(form), amount: kopecks(form.get('amount')) }
+      const payload = {
+        ...Object.fromEntries(form), amount: kopecks(form.get('amount')),
+        ...(form.has('mandatory') && { mandatory: form.get('mandatory') === 'true' }),
+      }
       if (editingEvent) return api(route + '/events/' + editingEvent.id, 'PUT', payload)
       return postEvent(route + '/events', payload)
-    })
+    }, form.get('status') === 'recorded' ? 'Операции' : 'Календарь')
   }
 
   function pay(obligation: FinancialProfile['pending_obligations'][number]) {

@@ -7,7 +7,7 @@ from sqlalchemy import delete, exists, func, or_, select, tuple_, update
 from .agents import REMINDER, classify_reminder
 from .calendar import occurrences, regular_flows
 from .database import transaction
-from .finance import create_wallet, pay, post, today
+from .finance import DELIVERY_TIME, create_wallet, pay, post, today
 from .models import (
     CalendarEntry,
     CashObservation,
@@ -37,6 +37,7 @@ def run_day(db, wallet, terms, day, entries, generated):
         row
         for row in entries
         if row.settled_on is None and row.known_on <= day and row.day <= day
+        and not row.optional_expense
     ]
     income_rows = [
         row for row in due if row.kind == "income" and row.day == day and row.confirmed
@@ -55,7 +56,7 @@ def run_day(db, wallet, terms, day, entries, generated):
             kind = {"income": "salary", "additional": "income", "savings": "savings"}[
                 row.kind
             ]
-            post(db, wallet, row.amount, kind, day)
+            post(db, wallet, row.amount, kind, day, event_data=row.event_data)
             row.settled_on = day
     if expense:
         regular = CalendarEntry(
@@ -82,6 +83,7 @@ def run_day(db, wallet, terms, day, entries, generated):
                 -row.amount,
                 "living" if row.kind == "expense" else "external_debt",
                 day,
+                event_data=row.event_data,
             )
             row.settled_on = day
         else:
@@ -182,7 +184,8 @@ def advance(db):
             CalendarEntry.settled_on.is_(None), CalendarEntry.day <= day
         )
     ):
-        entries[entry.user_id].append(entry)
+        if not entry.optional_expense:
+            entries[entry.user_id].append(entry)
     schedules = db.scalars(select(ProfileEvent).where(ProfileEvent.day <= day))
     generated = []
     settled = {}
@@ -205,6 +208,7 @@ def advance(db):
             for wallet in wallets
             if wallet.user_id in calendars
         }
+        missed_payment = set()
         for payment, order in pending:
             if payment.paid is not None or payment.due > current:
                 continue
@@ -214,7 +218,28 @@ def advance(db):
                 settled[order.id] = (order, payment)
             else:
                 payment.failed_on = payment.failed_on or current
+                missed_payment.add(order.user_id)
+        # Optional purchases never take priority over a due installment.
+        for entry in generated:
+            if not entry.optional_expense or entry.day != current or not entry.confirmed:
+                continue
+            if entry.user_id in missed_payment:
+                continue
+            wallet = db.get(Wallet, entry.user_id)
+            if wallet.balance - held.get(entry.user_id, 0) >= entry.amount:
+                post(db, wallet, -entry.amount, "living", current, event_data=entry.event_data)
+                entry.settled_on = current
+
     db.get(Clock, 1).today = day
+    arriving = select(Order).where(
+        Order.day > start - DELIVERY_TIME, Order.day <= day - DELIVERY_TIME
+    )
+    for order in db.scalars(arriving):
+        db.add(Notice(
+            order_id=order.id, user_id=order.user_id, day=order.day + DELIVERY_TIME,
+            kind="delivery_ready", mode="template",
+            text=f"Заказ №{order.id} «{product_label(order)}» готов к получению.",
+        ))
     existing = {
         (payment_id, kind)
         for payment_id, kind in db.execute(select(Notice.installment_id, Notice.kind))
@@ -297,6 +322,7 @@ def rewind(db, expected_day):
     )
     db.execute(delete(CashObservation).where(CashObservation.day > start))
     db.execute(delete(Notice).where(Notice.day > start))
+    db.execute(update(Order).where(Order.received_on > start).values(received_on=None))
     db.delete(week)
     clock.today = start
     return {"today": start.isoformat()}
