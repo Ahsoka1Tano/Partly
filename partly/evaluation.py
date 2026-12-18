@@ -59,7 +59,7 @@ def evaluation():
         decision = decision_sentence(profile, price, result)
         limit_text = limit_sentence(result.forecast)
         explained += (
-            check_sentence(decision, decision, KEEP[result.reason]) is None
+            check_sentence(decision, decision, KEEP[result.reason], reason=result.reason) is None
             and check_sentence(limit_text, limit_text) is None
         )
     return {"correct": correct, "explained": explained, "total": len(cases)}

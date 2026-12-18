@@ -103,13 +103,15 @@ def record_discovered_expense(db, entry, as_of):
         observation.reliable = False
 
 
+def is_overdue(row, as_of):
+    return (not row.paid or row.paid > as_of) and (
+        (row.failed_on and row.failed_on <= as_of) or row.due < as_of
+    )
+
+
 def risk_profile(db, wallet, as_of, installments):
     terms = db.get(FinanceCalendar, wallet.user_id)
-    active = any(
-        (not row.paid or row.paid > as_of)
-        and ((row.failed_on and row.failed_on <= as_of) or row.due < as_of)
-        for row in installments
-    )
+    active = any(is_overdue(row, as_of) for row in installments)
     if terms is None or terms.known_on > as_of:
         return Profile(as_of, wallet.balance, None, overdue=active)
     end = as_of + timedelta(days=HORIZON)

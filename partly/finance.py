@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 
 from .agents import decision_sentence, limit_sentence
-from .calendar import risk_profile, synthetic_calendar
+from .calendar import is_overdue, risk_profile, synthetic_calendar
 from .models import (
     Clock,
     FinanceCalendar,
@@ -50,6 +50,19 @@ def profile(db, user_id, installments=None):
     wallet = db.get(Wallet, user_id)
     installments = payments(db, user_id) if installments is None else installments
     return risk_profile(db, wallet, today(db), installments)
+
+
+def purchase_profile(db, user_id):
+    installments = payments(db, user_id)
+    snapshot = profile(db, user_id, installments)
+    if not snapshot.overdue:
+        return snapshot, ()
+    past_due = tuple(
+        (row.due, row.amount)
+        for row in installments
+        if is_overdue(row, snapshot.as_of)
+    )
+    return snapshot, past_due
 
 
 def post(db, wallet, amount, kind, day, *, order=None, installment=None, event_data=None):
@@ -114,12 +127,12 @@ def checkout(db, user_id, product_ids, method):
     wallet = db.get(Wallet, user_id)
     day = today(db)
     if method == "bnpl":
-        snapshot = profile(db, user_id)
+        snapshot, past_due = purchase_profile(db, user_id)
         decision = assess(snapshot, total)
         result = {
             **asdict(decision),
             "amounts": list(decision.amounts),
-            "text": decision_sentence(snapshot, total, decision),
+            "text": decision_sentence(snapshot, total, decision, past_due),
             "limit_text": limit_sentence(decision.forecast),
             "mode": "template",
             "items": items,

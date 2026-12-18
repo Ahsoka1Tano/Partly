@@ -170,6 +170,7 @@ def test_own_financial_profile_updates_forecast_without_spending_future_income(
 def test_unconfirmed_obligation_requires_review_and_can_be_paid_once(
     tmp_path, monkeypatch
 ):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
     url = f"sqlite:///{tmp_path.as_posix()}/obligations.sqlite3"
     app = create_app(url)
@@ -202,6 +203,9 @@ def test_unconfirmed_obligation_requires_review_and_can_be_paid_once(
             owner.get("/api/overview").json()["forecast"]["reason"]
             == "insufficient_data"
         )
+        quote = owner.post("/api/quote", json={"product_ids": [1]}).json()
+        assert "расход" in quote["text"] and "подтвержд" in quote["text"]
+        assert "Счёт" not in quote["text"]
         assert action(owner, pay, {}).status_code == 404
         assert action(admin, "/api/admin/advance", {}).status_code == 200
         assert owner.get(route).json()["pending_obligations"][0]["amount"] == 1_000
@@ -422,10 +426,12 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         notice = next(n for n in current["notices"] if n["payment_id"] == late["id"])
         assert notice["kind"] == "overdue" and notice["mode"] == "template"
         assert current["limit"] == 0
-        assert (
-            action(user, "/api/checkout", basket).json()["decision"]["reason"]
-            == "overdue"
-        )
+        rejected = action(user, "/api/checkout", basket).json()["decision"]
+        assert rejected["reason"] == "overdue"
+        quote = user.post("/api/quote", json={"product_ids": [1]}).json()
+        assert quote["text"] == rejected["text"]
+        assert "2 122,50 ₽" in quote["text"].replace("\xa0", " ")
+        assert "8 декабря" in quote["text"]
         assert action(admin, "/api/payments/" + str(late["id"]), {}).status_code == 404
         assert admin.post(f"/api/notices/{notice['id']}/read").status_code == 404
         assert user.post(f"/api/notices/{notice['id']}/read").json()["read"]
@@ -433,6 +439,10 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         assert next(n for n in updated if n["id"] == notice["id"])["read"]
         assert action(admin, "/api/admin/advance", {}).status_code == 200
         assert action(admin, "/api/admin/advance", {}).status_code == 200
+        quote = user.post("/api/quote", json={"product_ids": [1]}).json()
+        assert "всего 3" in quote["text"]
+        assert "6 367,50 ₽" in quote["text"].replace("\xa0", " ")
+        assert "8 декабря" in quote["text"]
         assert (
             action(user, "/api/wallet/top-up", {"amount": 1_000_000}).status_code == 200
         )
