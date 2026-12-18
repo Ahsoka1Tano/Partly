@@ -982,6 +982,40 @@ def test_upgrade_existing_database(tmp_path, monkeypatch):
             assert event["mandatory"] is True
 
 
+def test_upgrade_aisha_posting_details(tmp_path):
+    url = f"sqlite:///{tmp_path.as_posix()}/aisha-legacy.db"
+    with TestClient(create_app(url)) as client:
+        client.post("/api/auth/demo").raise_for_status()
+        session = client.cookies.get("partly_session")
+        before = client.get("/api/overview").json()
+        for label in ("Метро", "Театр"):
+            action(client, "/api/financial-profile/events", {
+                "kind": "expense", "day": before["today"], "amount": 5000,
+                "label": label, "frequency": "once", "status": "recorded", "mandatory": False,
+            }).raise_for_status()
+    engine = build_engine(url)
+    with transaction(engine, write=True) as db:
+        sql = db.connection().exec_driver_sql
+        sql("ALTER TABLE posting_details DROP COLUMN exported")
+        sql("CREATE TABLE event_categories (event_id INTEGER PRIMARY KEY, category VARCHAR NOT NULL)")
+        sql("INSERT INTO event_categories SELECT id, 'Транспорт' FROM profile_events WHERE label='Метро'")
+        sql("UPDATE posting_details SET category='Досуг', operation_id=42 WHERE label='Театр'")
+        sql("UPDATE profile_events SET kind='optional', mandatory=1")
+        sql("UPDATE ledger SET event_data=NULL")
+    for _ in range(2):
+        with TestClient(create_app(url)) as client:
+            client.cookies.set("partly_session", session)
+            assert client.get("/api/overview").json()["balance"] == before["balance"] - 10000
+            events = client.get("/api/financial-profile").json()["events"]
+            assert {e["label"]: e["category"] for e in events} == {"Метро": "Транспорт", "Театр": "Досуг"}
+            assert all(e["kind"] == "expense" and not e["mandatory"] for e in events)
+        with transaction(engine) as db:
+            assert db.connection().exec_driver_sql(
+                "SELECT exported FROM posting_details WHERE operation_id=42"
+            ).scalar_one() == 0
+    engine.dispose()
+
+
 def test_due_expense_and_future_plan_are_counted_once(tmp_path):
     url = f"sqlite:///{tmp_path.as_posix()}/due.db"
     with TestClient(create_app(url)) as client:
