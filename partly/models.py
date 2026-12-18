@@ -62,6 +62,11 @@ class CalendarEntry(Base):
     known_on: Mapped[date]
     confirmed: Mapped[bool]
     settled_on: Mapped[date | None]
+    event_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    @property
+    def optional_expense(self):
+        return self.kind == "expense" and not (self.event_data or {}).get("mandatory", True)
 
 
 class ProfileEvent(Base):
@@ -73,6 +78,12 @@ class ProfileEvent(Base):
     day: Mapped[date]
     amount: Mapped[int]
     frequency: Mapped[str]
+    category: Mapped[str | None]
+    mandatory: Mapped[bool] = mapped_column(default=True, server_default="1")
+
+    def snapshot(self):
+        return {"event_id": self.id, "label": self.label, "category": self.category,
+                "frequency": self.frequency, "mandatory": self.mandatory}
     status: Mapped[str]
     known_on: Mapped[date]
 
@@ -134,6 +145,7 @@ class Order(Base):
     items: Mapped[list[dict]] = mapped_column(JSON)
     total: Mapped[int]
     method: Mapped[str]
+    received_on: Mapped[date | None]
 
 
 class Installment(Base):
@@ -163,18 +175,41 @@ class Ledger(Base):
     amount: Mapped[int]
     kind: Mapped[str]
     day: Mapped[date]
+    event_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"))
     installment_id: Mapped[int | None] = mapped_column(ForeignKey("installments.id"))
+
+
+class PostingDetail(Base):
+    """Provenance shared by Partly history and personal budget reconciliation."""
+    __tablename__ = "posting_details"
+    ledger_id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(index=True)
+    event_id: Mapped[int | None]
+    chat: Mapped[str | None]
+    operation_id: Mapped[int | None] = mapped_column(unique=True)
+    exported: Mapped[bool] = mapped_column(default=False)
+    category: Mapped[str | None]
+    label: Mapped[str]
+    source_day: Mapped[date | None]
+
+
+class BudgetUpdate(Base):
+    __tablename__ = "budget_updates"
+    key: Mapped[str] = mapped_column(primary_key=True)
+    result: Mapped[dict] = mapped_column(JSON)
 
 
 class Notice(Base):
     __tablename__ = "notices"
     __table_args__ = (
         UniqueConstraint("installment_id", "kind"),
+        UniqueConstraint("order_id", "kind"),
         {"sqlite_autoincrement": True},
     )
     id: Mapped[int] = mapped_column(primary_key=True)
-    installment_id: Mapped[int] = mapped_column(ForeignKey("installments.id"))
+    installment_id: Mapped[int | None] = mapped_column(ForeignKey("installments.id"))
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"))
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     day: Mapped[date]
     kind: Mapped[str]

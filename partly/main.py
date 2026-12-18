@@ -9,6 +9,7 @@ from fastapi import BackgroundTasks, Cookie, FastAPI, Header, HTTPException, Res
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, select, update
 
+from . import personal
 from .agents import UNDERWRITER
 from .auth import (
     COOKIE,
@@ -18,13 +19,14 @@ from .auth import (
     start_session,
     verify,
 )
-from .calendar import profile_schedules, record_discovered_expense
+from .calendar import occurrences, profile_schedules, record_discovered_expense
 from .catalog import CATEGORIES, COLLECTION_CATEGORIES, COLLECTION_DETAILS
 from .database import build_engine, engine_from_env, initialize, transaction
 from .evaluation import evaluation
 from .finance import (
     checkout,
     create_wallet,
+    delivery,
     idempotent,
     items_for,
     overview,
@@ -145,6 +147,8 @@ class ProfilePayment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     label: str = Field(max_length=80, pattern=r"\S")
+    category: str | None = Field(default=None, max_length=80)
+    mandatory: bool = Field(default=True, strict=True)
     kind: FlowKind
     day: date
     amount: Annotated[int, Field(gt=0, le=MAX_MONEY, strict=True)]
@@ -152,8 +156,16 @@ class ProfilePayment(BaseModel):
     status: Literal["planned", "confirmed", "recorded"]
 
 
+class Subscription(BaseModel):
+    title: str = Field(max_length=60, pattern=r"\S")
+    amount: Annotated[int, Field(gt=0, le=MAX_MONEY, strict=True)]
+    every: int = Field(ge=1, le=365)
+    unit: Literal["day", "week", "month", "year"]
+
+
 def event_row(row, as_of, execution=None):
     return {
+        "category": row.category, "mandatory": row.mandatory,
         "id": row.id, "label": row.label, "kind": row.kind, "day": row.day.isoformat(),
         "amount": row.amount, "frequency": row.frequency, "status": row.status,
         "settled_on": row.day.isoformat() if row.status == "recorded" else (
@@ -177,14 +189,24 @@ def save_profile_event(db, wallet, data, day, row=None):
     if data.status == "recorded":
         if data.day != day or data.frequency != "once" or (row and row.frequency != "once"):
             raise HTTPException(422, "Фактическую операцию можно внести один раз текущей датой")
-    elif data.day <= day:
+    elif data.day <= day and (data.kind != "expense" or row is not None):
         raise HTTPException(422, "Укажите дату после текущей даты песочницы")
 
+    if data.kind != "expense" and not data.mandatory:
+        raise HTTPException(422, "Необязательным может быть только расход")
     label = data.label.strip()
+    category = (data.category or "").strip() or None
+    if row and "category" not in data.model_fields_set:
+        category = row.category
+    mandatory = data.mandatory
+    if row and data.kind == "expense" and "mandatory" not in data.model_fields_set:
+        mandatory = row.mandatory
     duplicate = select(ProfileEvent.id).where(
         ProfileEvent.user_id == wallet.user_id, ProfileEvent.label == label,
         ProfileEvent.kind == data.kind, ProfileEvent.day == data.day,
         ProfileEvent.frequency == data.frequency,
+        ProfileEvent.amount == data.amount, ProfileEvent.category == category,
+        ProfileEvent.mandatory == mandatory,
     )
     if row:
         duplicate = duplicate.where(ProfileEvent.id != row.id)
@@ -205,15 +227,30 @@ def save_profile_event(db, wallet, data, day, row=None):
     for name, value in data.model_dump().items():
         setattr(row, name, value)
     row.label, row.known_on = label, day
+    row.category, row.mandatory = category, mandatory
+    db.flush()
+    entry = None
+    if data.status != "recorded" and row.day <= day:
+        # Capture the declared due date once, without replaying past weeks.
+        entry = next(occurrences([row], row.day, row.day))
+        db.add(entry)
+        if mandatory:
+            record_discovered_expense(db, entry, day)
+        elif entry.confirmed and entry.day == day and wallet.balance >= entry.amount:
+            posting = post(db, wallet, -entry.amount, "expense", day, event_data=entry.event_data)
+            personal.publish_entry(db, posting, entry)
+            entry.settled_on = day
     if data.status == "recorded":
         ledger_kind = {
             "income": "salary", "additional": "income", "expense": "living",
             "debt": "external_debt", "savings": "savings",
         }[data.kind]
         debit = data.kind in ("expense", "debt")
-        post(db, wallet, -data.amount if debit else data.amount, ledger_kind, day)
+        posting = post(db, wallet, -data.amount if debit else data.amount,
+                       ledger_kind if mandatory else "expense", day, event_data=row.snapshot())
+        personal.publish(db, posting, row)
         observation = db.get(CashObservation, (wallet.user_id, day))
-        if observation and data.kind in ("income", "expense"):
+        if observation and mandatory and data.kind in ("income", "expense"):
             field = "actual_income" if data.kind == "income" else "actual_expense"
             amount = getattr(observation, field) + data.amount
             if valid_money(amount):
@@ -221,7 +258,7 @@ def save_profile_event(db, wallet, data, day, row=None):
             else:
                 observation.reliable = False
     db.flush()
-    return event_row(row, day)
+    return event_row(row, day, entry)
 
 
 def user_row(user):
@@ -254,7 +291,8 @@ def agent_summary(quotes, notices):
         if reason and reason != "disabled":
             fallbacks[reason] = fallbacks.get(reason, 0) + 1
     for notice in notices:
-        sources[notice.mode] += 1
+        if notice.kind != "delivery_ready":
+            sources[notice.mode] += 1
     return {"sources": sources, "fallbacks": fallbacks}
 
 
@@ -300,6 +338,7 @@ def create_app(url=None):
         return {
             "demo_enabled": demo_enabled,
             "telegram_enabled": bool(configured_bot()),
+            "personal_sync": bool(configured_bot() and personal.enabled()),
         }
 
     @app.post("/api/telegram/link")
@@ -443,14 +482,36 @@ def create_app(url=None):
             return {
                 "today": day, "income": terms.income, "monthly_expenses": terms.monthly_expenses,
                 "obligations_complete": terms.obligations_complete,
+                **personal.profile_data(db, user),
                 "events": [event_row(row, day, executions.get(f"@profile:{row.id}:{row.day}")) for row in events],
+                "pending_optional_expenses": [
+                    {**row.event_data, "day": row.day, "amount": row.amount, "confirmed": row.confirmed}
+                    for row in executions.values() if row.optional_expense and not row.settled_on
+                ],
                 "pending_obligations": [
                     {"event_id": int(row.key.split(":")[1]), "kind": row.kind,
                      "day": row.day, "amount": row.amount, "confirmed": row.confirmed}
                     for row in sorted(executions.values(), key=lambda row: (row.day, row.key))
-                    if row.kind in ("expense", "debt") and not row.settled_on
+                    if row.kind in ("expense", "debt") and not row.settled_on and not row.optional_expense
                 ],
             }
+
+    @app.put("/api/financial-profile/transactions/{ledger_id}/mandatory")
+    def classify_expense(ledger_id: int, mandatory: bool, token: Token = None):
+        with transaction(engine, write=True) as db:
+            return personal.classify(db, current_user(db, token), ledger_id, mandatory)
+
+    @app.post("/api/financial-profile/subscriptions", status_code=201)
+    def add_subscription(data: Subscription, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            return idempotent(db, user.id, key, ["subscription", data.model_dump()],
+                              lambda: personal.change_subscription(db, user, data=data))
+
+    @app.delete("/api/financial-profile/subscriptions/{sub_id}")
+    def remove_subscription(sub_id: int, token: Token = None):
+        with transaction(engine, write=True) as db:
+            return personal.change_subscription(db, current_user(db, token), sub_id=sub_id)
 
     @app.put("/api/financial-profile")
     def update_own_financial_profile(data: CalendarSettings, token: Token = None):
@@ -465,7 +526,7 @@ def create_app(url=None):
         with transaction(engine, write=True) as db:
             user = current_user(db, token)
             return idempotent(
-                db, user.id, key, ["profile_event", data.model_dump(mode="json")],
+                db, user.id, key, ["profile_event", data.model_dump(mode="json", exclude_unset=True)],
                 lambda: save_profile_event(db, db.get(Wallet, user.id), data, today(db)),
             )
 
@@ -491,7 +552,10 @@ def create_app(url=None):
                 if entry.settled_on:
                     return {"paid": 0}
                 wallet = db.get(Wallet, user.id)
-                post(db, wallet, -entry.amount, "living" if entry.kind == "expense" else "external_debt", day)
+                kind = "living" if entry.kind == "expense" else "external_debt"
+                posting = post(db, wallet, -entry.amount, "expense" if entry.optional_expense else kind,
+                               day, event_data=entry.event_data)
+                personal.publish_entry(db, posting, entry)
                 entry.settled_on = day
                 return {"paid": entry.amount}
 
@@ -650,6 +714,20 @@ def create_app(url=None):
                 }
 
             return idempotent(db, user.id, key, ["pay", payment_id], execute)
+
+    @app.post("/api/orders/{order_id}/receive")
+    def receive_order(order_id: int, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            order = db.get(Order, order_id)
+            if order is None or order.user_id != user.id:
+                raise HTTPException(404, "Заказ не найден")
+            day = today(db)
+            if order.received_on is None:
+                if delivery(order, day)["delivery_status"] != "ready":
+                    raise HTTPException(409, "Заказ ещё не готов к получению")
+                order.received_on = day
+            return {"id": order.id, **delivery(order, day)}
 
     @app.post("/api/orders/{order_id}/repay")
     def repay_order(order_id: int, key: Key, tasks: BackgroundTasks, token: Token = None):

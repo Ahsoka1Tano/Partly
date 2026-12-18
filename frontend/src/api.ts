@@ -4,8 +4,8 @@ export type Product = { id: number; name: string; category: string; price: numbe
 export type Item = Pick<Product, 'id' | 'name' | 'price' | 'category'>
 export type Payment = { id: number; order_id: number; number: number; amount: number; due: string; paid: string | null; status: 'paid' | 'overdue' | 'upcoming' }
 export type Order = { id: number; day: string; total: number; items: Item[]; method: 'wallet' | 'bnpl'; paid: number }
-export type Notice = { id: number; payment_id: number; day: string; kind: string; text: string; mode: 'template' | 'gigachat'; read: boolean }
-export type Ledger = { id: number; day: string; amount: number; kind: string }
+export type Notice = { id: number; payment_id: number | null; order_id?: number | null; day: string; kind: string; text: string; mode: 'template' | 'gigachat'; read: boolean }
+export type Ledger = { id: number; event_id?: number; source_day?: string; can_classify?: boolean; label?: string; category?: string | null; day: string; amount: number; kind: string }
 type ForecastDay = { day: string; savings: number; income: number; additional: number; expenses: number; debts: number; reserve: number; cash: number }
 type RiskForecast = {
   limit: number; q: number; equal_price: number; reason: string | null; limiting_date: string | null

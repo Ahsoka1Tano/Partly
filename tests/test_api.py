@@ -282,7 +282,8 @@ def test_installment_notifications(tmp_path, monkeypatch):
             assert notices[0]["payment_id"] == data["payments"][index]["id"]
             action(client, "/api/admin/advance", {}).raise_for_status()
         notices = overview()["notices"]
-        assert len(notices) == 4
+        assert len(notices) == 5
+        assert notices[1]["kind"] == "delivery_ready"
         assert notices[0]["kind"] == "completed"
         assert "Sonic Studio" in notices[0]["text"]
         assert "полностью оплачена" in notices[0]["text"]
@@ -290,7 +291,7 @@ def test_installment_notifications(tmp_path, monkeypatch):
         assert not any(n["read"] for n in overview()["notices"])
         for _ in range(2):
             client.post(read_path, params={"through": notices[1]["id"]}).raise_for_status()
-        assert [n["read"] for n in overview()["notices"]] == [False, True, True, True]
+        assert [n["read"] for n in overview()["notices"]] == [False, True, True, True, True]
         action(client, "/api/admin/rewind", {"today": "2026-12-22"}).raise_for_status()
         assert len(overview()["notices"]) == 3
         payment = overview()["next_payment"]
@@ -809,3 +810,224 @@ def test_every_user_opens_the_panel_but_only_sees_and_changes_their_own_data(
         assert all(row["user_id"] == mine["id"] for row in panel["ledger"])
         assert "tester@example.com" not in str(panel)
         assert action(first, "/api/admin/advance", {}).status_code == 200
+
+
+def test_expense_identity_and_restart(tmp_path):
+    url = f"sqlite:///{tmp_path.as_posix()}/expenses.db"
+    route = "/api/financial-profile/events"
+    with TestClient(create_app(url)) as client:
+        set_clock(url)
+        client.post("/api/auth/demo").raise_for_status()
+        session = client.cookies.get("partly_session")
+        expense = {"kind": "expense", "label": "Кафе", "amount": 12345, "category": "Еда",
+                       "mandatory": False, "frequency": "once", "status": "recorded", "day": "2026-12-01"}
+        key = str(uuid4())
+        first = action(client, route, expense, key)
+        first.raise_for_status()
+        assert action(client, route, expense, key).json() == first.json()
+        action(client, route, {**expense, "amount": 200}).raise_for_status()
+        action(client, route, {**expense, "label": "Обед"}).raise_for_status()
+        plan = {**expense, "status": "confirmed", "day": "2027-12-31", "frequency": "monthly"}
+        action(client, route, plan).raise_for_status()
+    with TestClient(create_app(url)) as client:
+        client.cookies.set("partly_session", session)
+        data = client.get("/api/overview").json()
+        assert data["balance"] == 2_475_110
+        assert data["categories"]["Еда"] == 24890
+        assert [t["label"] for t in data["transactions"][:3]] == ["Обед", "Кафе", "Кафе"]
+        assert data["transactions"][2]["event_id"] == first.json()["id"]
+        events = client.get("/api/financial-profile").json()["events"]
+        assert len(events) == 4
+        assert plan.items() <= events[-1].items()
+
+
+def test_optional_budget_and_rewind(tmp_path):
+    url = f"sqlite:///{tmp_path.as_posix()}/optional.db"
+    with TestClient(create_app(url)) as client:
+        set_clock(url)
+        client.post("/api/auth/demo").raise_for_status()
+        before = client.get("/api/overview").json()
+        expense = {"kind": "expense", "label": "Кино", "amount": 50000, "category": "Досуг",
+                       "mandatory": False, "frequency": "weekly", "status": "confirmed", "day": "2026-12-03"}
+        action(client, "/api/financial-profile/events", expense).raise_for_status()
+        assert client.get("/api/overview").json()["forecast"] == before["forecast"]
+        week = action(client, "/api/admin/advance", {}).json()
+        data = client.get("/api/overview").json()
+        assert data["categories"]["Досуг"] == 50000
+        assert data["balance"] == 2_500_000 - 600_000 + 3_000_000 - 50_000
+        action(client, "/api/admin/rewind", week).raise_for_status()
+        assert client.get("/api/overview").json() == before
+
+
+def test_delivery_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    url = f"sqlite:///{tmp_path.as_posix()}/delivery.db"
+    app = create_app(url)
+    with TestClient(app) as client, TestClient(app) as other:
+        set_clock(url)
+        client.post("/api/auth/demo").raise_for_status()
+        other.post("/api/auth/demo").raise_for_status()
+        session = client.cookies.get("partly_session")
+        for method in ("bnpl", "wallet"):
+            basket = {"method": method, "product_ids": [1]}
+            assert action(client, "/api/checkout", basket).json()["approved"]
+        def overview():
+            return client.get("/api/overview").json()
+
+        orders = overview()["orders"]
+        assert len(orders) == 2
+        path = f"/api/orders/{orders[0]['id']}/receive"
+        assert client.post(path).status_code == 409
+        for status in ("placed", "packing", "in_transit"):
+            assert all(o["delivery_status"] == status for o in overview()["orders"])
+            week = action(client, "/api/admin/advance", {}).json()
+        assert other.post(path).status_code == 404
+        before = overview()
+        assert all(o["delivery_status"] == "ready" for o in before["orders"])
+        assert sum(n["kind"] == "delivery_ready" for n in before["notices"]) == 2
+        for _ in range(2):
+            assert client.post(path).json()["delivery_status"] == "received"
+        after = overview()
+        assert after["orders"][0]["completed"]
+        for field in ("balance", "limit", "payments", "debt", "transactions"):
+            assert after[field] == before[field]
+    with TestClient(create_app(url)) as client:
+        client.cookies.set("partly_session", session)
+        assert overview()["orders"][0]["completed"]
+        action(client, "/api/admin/rewind", week).raise_for_status()
+        assert overview()["orders"][0]["delivery_status"] == "in_transit"
+        assert not any(n["kind"] == "delivery_ready" for n in overview()["notices"])
+        action(client, "/api/admin/advance", {}).raise_for_status()
+        assert sum(n["kind"] == "delivery_ready" for n in overview()["notices"]) == 2
+
+
+def test_upgrade_existing_database(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    url = f"sqlite:///{tmp_path.as_posix()}/legacy.db"
+    with TestClient(create_app(url)) as client:
+        set_clock(url)
+        client.post("/api/auth/demo").raise_for_status()
+        session = client.cookies.get("partly_session")
+        action(client, "/api/checkout", {"product_ids": [1], "method": "bnpl"}).raise_for_status()
+        old = client.get("/api/overview").json()
+        plan = {"label": "Проезд", "amount": 11000, "day": "2027-01-03",
+                "kind": "expense", "status": "confirmed", "frequency": "once"}
+        action(client, "/api/financial-profile/events", plan).raise_for_status()
+    engine = build_engine(url)
+    with transaction(engine, write=True) as db:
+        sql = db.connection().exec_driver_sql
+        sql("ALTER TABLE notices RENAME TO source_notices")
+        sql("""CREATE TABLE notices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, installment_id INTEGER NOT NULL REFERENCES installments(id),
+            user_id INTEGER NOT NULL REFERENCES users(id), day DATE NOT NULL, kind VARCHAR NOT NULL,
+            text VARCHAR NOT NULL, mode VARCHAR NOT NULL, read BOOLEAN NOT NULL,
+            telegram_attempted BOOLEAN NOT NULL, UNIQUE(installment_id, kind))""")
+        sql("""INSERT INTO notices SELECT id, installment_id, user_id, day, kind, text, mode,
+               read, telegram_attempted FROM source_notices""")
+        sql("DROP TABLE source_notices")
+        sql("CREATE INDEX ix_notices_user_id ON notices(user_id)")
+        sql("ALTER TABLE profile_events DROP COLUMN mandatory")
+        sql("ALTER TABLE profile_events DROP COLUMN category")
+        sql("ALTER TABLE ledger DROP COLUMN event_data")
+        sql("ALTER TABLE calendar_entries DROP COLUMN event_data")
+        sql("ALTER TABLE orders DROP COLUMN received_on")
+    engine.dispose()
+    for _ in range(2):
+        with TestClient(create_app(url)) as client:
+            client.cookies.set("partly_session", session)
+            assert client.get("/api/overview").json() == old
+            event = client.get("/api/financial-profile").json()["events"][0]
+            assert plan.items() <= event.items()
+            assert event["mandatory"] is True
+
+
+def test_due_expense_and_future_plan_are_counted_once(tmp_path):
+    url = f"sqlite:///{tmp_path.as_posix()}/due.db"
+    with TestClient(create_app(url)) as client:
+        set_clock(url)
+        client.post("/api/auth/demo").raise_for_status()
+        route = "/api/financial-profile/events"
+        expense = {"label": "Проезд", "amount": 11000, "day": "2026-12-01",
+                   "kind": "expense", "status": "confirmed", "frequency": "once"}
+        before = client.get("/api/overview").json()
+        event = action(client, route, expense).json()
+        pending = client.get("/api/overview").json()
+        assert pending["balance"] == before["balance"]
+        assert pending["forecast"]["reserved_expenses"] == 11000
+        assert pending["limit"] < before["limit"]
+        pay = f"/api/financial-profile/obligations/{event['id']}/2026-12-01/pay"
+        assert action(client, pay, {}).json()["paid"] == 11000
+        assert action(client, pay, {}).json()["paid"] == 0
+        paid = client.get("/api/overview").json()
+        assert paid["balance"] == before["balance"] - 11000
+        assert paid["limit"] == pending["limit"]
+        assert paid["forecast"]["reserved_expenses"] == 0
+        assert paid["transactions"][0]["label"] == "Проезд"
+        action(client, route, {**expense, "day": "2027-01-01"}).raise_for_status()
+        assert client.get("/api/overview").json()["forecast"] == paid["forecast"]
+        action(client, "/api/admin/advance", {}).raise_for_status()
+        action(client, "/api/admin/advance", {}).raise_for_status()
+        days = client.get("/api/overview").json()["forecast"]["days"]
+        assert days[17]["expenses"] - days[16]["expenses"] == 11000
+
+
+def test_personal_classification_and_early_income(tmp_path):
+    url = f"sqlite:///{tmp_path.as_posix()}/combined.db"
+    with TestClient(create_app(url)) as client:
+        set_clock(url)
+        client.post("/api/auth/demo").raise_for_status()
+        route = "/api/financial-profile/events"
+        expense = {"label": "Обед", "amount": 11000, "day": "2026-12-01",
+                   "kind": "expense", "status": "confirmed", "frequency": "once",
+                   "mandatory": False, "category": "Еда"}
+        assert action(client, route, expense).json()["settled_on"] == expense["day"]
+        action(client, route, {**expense, "status": "recorded", "amount": 12000}).raise_for_status()
+        tx = client.get("/api/overview").json()["transactions"][0]
+        for mandatory in (True, True, False):
+            client.put(f"/api/financial-profile/transactions/{tx['id']}/mandatory",
+                       params={"mandatory": mandatory}).raise_for_status()
+            view = client.get("/api/overview").json()
+            assert view["balance"] == 2_477_000
+            assert view["transactions"][0]["mandatory"] is mandatory
+            assert view["categories"]["Еда"] == 23000
+        income = {"label": "Аванс", "amount": 70000, "day": "2026-12-02",
+                  "kind": "income", "status": "confirmed", "frequency": "once"}
+        action(client, route, income).raise_for_status()
+        early = {**income, "day": expense["day"], "status": "recorded", "category": "Работа"}
+        assert action(client, route, early).status_code == 409
+
+
+def test_matched_budget_operation_survives_reset(tmp_path, monkeypatch):
+    import sqlite3
+
+    from partly import personal
+    from partly.models import User
+
+    path = tmp_path / "source.db"
+    with sqlite3.connect(path) as source:
+        source.execute("""CREATE TABLE operations (id INTEGER PRIMARY KEY, chat_id INTEGER,
+            user_id INTEGER, payer TEXT, kind TEXT, amount REAL, category TEXT, raw_text TEXT,
+            created_at TEXT)""")
+        source.execute("INSERT INTO operations VALUES (1,42,42,'Тест','expense',120,'Кафе','Кафе','2026-12-03')")
+    monkeypatch.setenv("PARTLY_AISHA_DB", str(path))
+    monkeypatch.setenv("PARTLY_AISHA_SCRIPT", "offline")
+    monkeypatch.setattr(personal, "library", lambda _: {"get_member": lambda *_: {"name": "Тест"}})
+    url = f"sqlite:///{tmp_path.as_posix()}/partly.db"
+    engine = build_engine(url)
+    with TestClient(create_app(url)) as client:
+        set_clock(url)
+        uid = client.post("/api/auth/demo").json()["id"]
+        plan = {"label": "Кафе", "amount": 12000, "day": "2026-12-03",
+                "kind": "expense", "status": "confirmed", "frequency": "once"}
+        action(client, "/api/financial-profile/events", plan).raise_for_status()
+        action(client, "/api/admin/advance", {}).raise_for_status()
+        balance = client.get("/api/overview").json()["balance"]
+        with transaction(engine, write=True) as db:
+            user = db.get(User, uid)
+            user.telegram_chat = "42"
+            assert personal.migrate(db, user) == {"matched": 1, "imported": 0, "exported": 0}
+        assert client.get("/api/overview").json()["balance"] == balance
+        action(client, f"/api/admin/users/{uid}/event", {"kind": "reset"}).raise_for_status()
+        assert source.execute("SELECT id FROM operations").fetchall() == [(1,)]
+    source.close()
+    engine.dispose()

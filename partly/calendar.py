@@ -85,6 +85,7 @@ def occurrences(schedules, start, end):
                     amount=row.amount,
                     known_on=row.known_on,
                     confirmed=row.status == "confirmed",
+                    event_data=row.snapshot(),
                 )
             if row.frequency == "once":
                 break
@@ -130,7 +131,7 @@ def risk_profile(db, wallet, as_of, installments):
             row.known_on,
             row.confirmed,
         )
-        for row in entries
+        for row in entries if not row.optional_expense
     ]
     events.extend(
         CashEvent(
@@ -142,6 +143,7 @@ def risk_profile(db, wallet, as_of, installments):
             row.confirmed,
         )
         for row in occurrences(schedules, as_of + timedelta(days=1), end)
+        if not row.optional_expense
     )
     events.extend(
         CashEvent(f"bnpl:{row.id}", "debt", row.due, row.amount, as_of)
@@ -178,6 +180,7 @@ def risk_profile(db, wallet, as_of, installments):
             (row.amount * 52 + 11) // 12 if row.frequency == "weekly" else row.amount
             for row in schedules
             if row.kind == "expense"
+            and row.mandatory
             and row.status == "confirmed"
             and row.known_on <= as_of
             and row.day <= end

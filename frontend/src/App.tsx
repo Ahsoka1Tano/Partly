@@ -83,6 +83,7 @@ export function App() {
   const [sort, setSort] = useState('popular')
   const [demo, setDemo] = useState(false)
   const [telegramEnabled, setTelegramEnabled] = useState(false)
+  const [personalSync, setPersonalSync] = useState(false)
   const [telegramLink, setTelegramLink] = useState('')
   const [modal, setModal] = useState<'limit' | 'account' | 'topup' | 'checkout' | 'clear' | null>(null)
   const [basket, setBasket] = useState<Product[]>([])
@@ -137,6 +138,16 @@ export function App() {
   const signedIn = useRef(false)
   signedIn.current = user !== null
   useEffect(() => {
+    if (!personalSync || !user?.telegram_linked || page !== 'finance') return
+    const update = () => {
+      if (document.visibilityState === 'visible' && !document.querySelector('dialog[open]'))
+        void refresh().catch(() => undefined)
+    }
+    window.addEventListener('focus', update)
+    const timer = window.setInterval(update, 20000)
+    return () => { window.removeEventListener('focus', update); clearInterval(timer) }
+  }, [page, user?.telegram_linked, personalSync])
+  useEffect(() => {
     // Virtual time can move on the server (admin panel), so each navigation pulls fresh balances.
     const update = () => {
       showPage(currentPage())
@@ -152,7 +163,7 @@ export function App() {
       try {
         const [catalog, config, account] = await Promise.all([
           api<{ categories: string[]; products: Product[] }>('/products'),
-          api<{ demo_enabled: boolean; telegram_enabled: boolean }>('/status'),
+          api<{ demo_enabled: boolean; telegram_enabled: boolean; personal_sync: boolean }>('/status'),
           api<User>('/me').catch((problem: unknown) => {
             if (problem instanceof ApiError && problem.status === 401) return null
             throw problem
@@ -163,6 +174,7 @@ export function App() {
         setCategories(catalog.categories)
         setDemo(config.demo_enabled)
         setTelegramEnabled(config.telegram_enabled)
+        setPersonalSync(config.personal_sync)
         setUser(account)
         if (account) await refresh()
       } catch {
@@ -618,6 +630,7 @@ export function App() {
             <p className="muted">{user.telegram_linked ? 'Аиша подключена. Напоминания о платежах приходят в Telegram и остаются в Partly.'
               : telegramEnabled ? 'Подключите Аишу, чтобы получать напоминания о платежах в Telegram.'
               : 'Бот отключён на этом сервере. Напоминания о платежах доступны в Partly.'}</p>
+            {personalSync && <p className="muted">При подключении синхронизируются личная история, расходы, доходы и подписки. Групповые бюджеты остаются в Аише. Подтверждённые операции меняют виртуальный баланс и лимит.</p>}
             <div className="row-actions">
               {user.telegram_linked ? <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
                 await api('/telegram/link', 'DELETE'); setTelegramLink(''); setUser(await api<User>('/me'))

@@ -3,12 +3,12 @@ from datetime import datetime
 from os import getenv
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.orm import Session
 
 from .calendar import seed_calendars
 from .catalog import CATALOG, CATEGORIES, COLLECTION
-from .models import Base, Clock, Product
+from .models import Base, Clock, Notice, Product
 
 
 def build_engine(url):
@@ -18,6 +18,11 @@ def build_engine(url):
     def configure(connection, _):
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=10000")
+
+    @event.listens_for(engine, "checkin")
+    def release_budget(connection, record):
+        if record.info.pop("budget", None) and connection is not None:
+            connection.execute("DETACH DATABASE budget")
 
     return engine
 
@@ -29,9 +34,42 @@ def transaction(engine, *, write=False):
         yield db
 
 
+def upgrade_schema(connection):
+    inspector = inspect(connection)
+    additions = {
+        "profile_events": {"category": "VARCHAR", "mandatory": "BOOLEAN NOT NULL DEFAULT 1"},
+        "calendar_entries": {"event_data": "JSON"},
+        "ledger": {"event_data": "JSON"},
+        "orders": {"received_on": "DATE"},
+    }
+    for table, columns in additions.items():
+        existing = {column["name"] for column in inspector.get_columns(table)}
+        for name, definition in columns.items():
+            if name not in existing:
+                connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+    # SQLite cannot relax NOT NULL on installment_id with ADD COLUMN.
+    if "order_id" not in {column["name"] for column in inspector.get_columns("notices")}:
+        sequence = connection.exec_driver_sql(
+            "SELECT seq FROM sqlite_sequence WHERE name='notices'"
+        ).scalar() or 0
+        connection.exec_driver_sql("ALTER TABLE notices RENAME TO legacy_notices")
+        connection.exec_driver_sql("DROP INDEX IF EXISTS ix_notices_user_id")
+        Notice.__table__.create(connection)
+        columns = "id, installment_id, user_id, day, kind, text, mode, read, telegram_attempted"
+        connection.exec_driver_sql(
+            f"INSERT INTO notices ({columns}) SELECT {columns} FROM legacy_notices"
+        )
+        connection.exec_driver_sql(
+            "UPDATE sqlite_sequence SET seq=max(seq, ?) WHERE name='notices'", (sequence,)
+        )
+        connection.exec_driver_sql("DROP TABLE legacy_notices")
+
+
 def initialize(engine):
     with transaction(engine, write=True) as db:
         Base.metadata.create_all(db.connection())
+        upgrade_schema(db.connection())
         clock = db.get(Clock, 1)
         if clock is None:
             clock = Clock(
