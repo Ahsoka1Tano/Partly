@@ -325,6 +325,8 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
         assert quote["forecast"]["version"] == "1.3"
         assert quote["mode"] == "template"
         assert quote["amounts"] == [212250, 212250, 212250, 212250]
+        assert "В кошельке 25 000 ₽" in quote["text"].replace("\xa0", " ")
+        assert "подтвердите покупку" in quote["text"]
         key = str(uuid4())
 
         def purchase(_):
@@ -360,6 +362,9 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
         rejection = action(client, "/api/checkout", {**basket, "method": "bnpl"}).json()
         assert not rejection["approved"]
         assert rejection["decision"]["limit"] == quote["limit"]
+        assert rejection["decision"]["text"] == quote["text"]
+        assert "за покупку нужно заплатить" in quote["text"]
+        assert "Уменьшите сумму заказа" in quote["text"]
         assert len(overview["orders"]) == 1
         assert [p["status"] for p in overview["payments"]] == ["paid"] + [
             "upcoming"
@@ -368,6 +373,31 @@ def test_demo_checkout_creates_schedule_and_debits_only_once(tmp_path, monkeypat
             sum(entry["amount"] for entry in overview["transactions"])
             == overview["balance"]
         )
+
+
+def test_savings_can_cover_limit_but_not_first_wallet_payment(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    monkeypatch.setenv("PARTLY_ADMIN_PASSWORD", "test-only-admin")
+    url = f"sqlite:///{tmp_path.as_posix()}/wallet-shortfall.sqlite3"
+    app = create_app(url)
+    with TestClient(app) as user, TestClient(app) as admin:
+        set_clock(url)
+        admin_login(admin)
+        account = user.post("/api/auth/demo").json()
+        path = calendar(admin, account["id"])
+        action(admin, path.replace("/calendar", "/event"), {"kind": "drain"}).raise_for_status()
+        admin.post(path + "/entries", json={
+            "key": "savings", "kind": "savings", "day": "2026-12-01",
+            "amount": 1_000_000, "confirmed": True,
+        }).raise_for_status()
+        basket = {"product_ids": [1]}
+        quote = user.post("/api/quote", json=basket).json()
+        assert quote["reason"] == "balance" and quote["limit"] >= 636_750
+        assert "в кошельке сейчас 0 ₽" in quote["text"].replace("\xa0", " ")
+        assert "Пополните кошелёк на 2 122,50 ₽" in quote["text"].replace("\xa0", " ")
+        result = action(user, "/api/checkout", {**basket, "method": "bnpl"}).json()
+        assert not result["approved"] and result["decision"]["text"] == quote["text"]
+        assert user.get("/api/overview").json()["balance"] == 0
 
 
 def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypatch):
@@ -432,6 +462,7 @@ def test_simulation_recovers_from_overdue_and_preserves_audit(tmp_path, monkeypa
         assert quote["text"] == rejected["text"]
         assert "2 122,50 ₽" in quote["text"].replace("\xa0", " ")
         assert "8 декабря" in quote["text"]
+        assert "погасите просрочку в разделе «Платежи»" in quote["text"]
         assert action(admin, "/api/payments/" + str(late["id"]), {}).status_code == 404
         assert admin.post(f"/api/notices/{notice['id']}/read").status_code == 404
         assert user.post(f"/api/notices/{notice['id']}/read").json()["read"]

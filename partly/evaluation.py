@@ -2,7 +2,7 @@ import csv
 from datetime import date, timedelta
 from pathlib import Path
 
-from .agents import KEEP, check_sentence, decision_sentence, limit_sentence
+from .agents import KEEP, check_sentence, decision_parts, limit_sentence
 from .risk import CashEvent, Profile, assess
 
 
@@ -56,10 +56,12 @@ def evaluation():
             reason,
             reason == "approved",
         )
-        decision = decision_sentence(profile, price, result)
+        cause, guidance = decision_parts(profile, price, result)
         limit_text = limit_sentence(result.forecast)
+        details = (guidance + " " + limit_text).removesuffix(".").split(". ")
         explained += (
-            check_sentence(decision, decision, KEEP[result.reason], reason=result.reason) is None
-            and check_sentence(limit_text, limit_text) is None
+            check_sentence(cause, cause, KEEP[result.reason], reason=result.reason) is None
+            and bool(guidance)
+            and all(check_sentence(line + ".", line + ".") is None for line in details)
         )
     return {"correct": correct, "explained": explained, "total": len(cases)}
