@@ -22,6 +22,11 @@ flowchart LR
     U <-->|личный чат| TG
     TG <-->|polling и ответы| AB[AI-Shared-Budget · aiogram]
     AB -->|команды бюджета и группы| BD[(budget.db)]
+    AB -->|aisha_personal.py · личный чат| SY[personal.py]
+    API --> SY
+    S -->|проведённые события профиля| SY
+    SY <-->|ATTACH · функции Аиши| BD
+    SY <-->|журнал, связи и ключи повторов| DB
     U -->|/aisha/| MA[Mini App · static/index.html]
     MA -->|/aisha/api/ · initData| BA[hacaton-api · aisha_web.py]
     BA -->|бюджеты участника| BD

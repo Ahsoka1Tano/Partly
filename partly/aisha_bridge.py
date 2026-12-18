@@ -38,9 +38,12 @@ def mini_button(base, chat, group=None):
     return InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url))
 
 
-def install(legacy, dispatcher):
+def install(legacy, dispatcher, engine=None):
     dp = legacy["dp"]
     base = os.getenv("PARTLY_AISHA_WEB")
+    if engine is not None and os.getenv("PARTLY_AISHA_DB"):
+        from .aisha_personal import install_personal
+        install_personal(legacy, engine)
 
     async def add_launch(make_request, bot, method):
         if isinstance(method, (SendMessage, SendPhoto, EditMessageText)) and isinstance(method.chat_id, int):
@@ -94,7 +97,7 @@ def install(legacy, dispatcher):
         return await handler(event, data)
 
 
-async def run(script, dispatcher, token):
+async def run(script, dispatcher, token, engine):
     if not compare_digest(os.environ.get("BOT_TOKEN", ""), token):
         raise RuntimeError("Aisha and Partly must use the same Telegram bot")
     if packages := os.getenv("PARTLY_AISHA_PACKAGES"):
@@ -102,5 +105,5 @@ async def run(script, dispatcher, token):
         sys.path.append(packages)
     os.environ.update(ENABLE_WEB="false", MINIAPP_URL="")
     legacy = runpy.run_path(script, run_name="aisha_budget")
-    install(legacy, dispatcher)
+    install(legacy, dispatcher, engine)
     await legacy["main"]()

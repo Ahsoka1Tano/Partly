@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 from sqlalchemy import select
 
 from . import aisha
+from . import personal
 from .auth import session_digest
 from .database import engine_from_env, initialize, transaction
 from .models import TelegramLink, User
@@ -53,7 +54,9 @@ def bind(engine, code, chat):
         owner = db.scalar(select(User).where(User.telegram_chat == str(chat)))
         if owner and owner.id != link.user_id:
             return "Этот чат уже подключён к другому профилю Partly."
-        db.get(User, link.user_id).telegram_chat = str(chat)
+        user = db.get(User, link.user_id)
+        user.telegram_chat = str(chat)
+        personal.migrate(db, user)
         db.delete(link)
         return "Partly подключён. Здесь будут появляться напоминания о виртуальных платежах."
 
@@ -121,7 +124,7 @@ async def poll():
         if script := getenv("PARTLY_AISHA_SCRIPT"):
             from .aisha_bridge import run
 
-            await run(script, dispatcher, token)
+            await run(script, dispatcher, token, engine)
             return
         async with Bot(token) as bot:
             await bot.set_my_commands(aisha.COMMANDS, scope=BotCommandScopeAllPrivateChats())

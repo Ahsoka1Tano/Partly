@@ -16,6 +16,8 @@ from .models import (
     Operation,
     Order,
     Product,
+    PostingDetail,
+    ProfileEvent,
     Quote,
     Selection,
     Wallet,
@@ -57,16 +59,12 @@ def post(db, wallet, amount, kind, day, *, order=None, installment=None):
         raise HTTPException(409, "Сумма превышает поддерживаемый диапазон")
     if amount:
         wallet.balance += amount
-        db.add(
-            Ledger(
-                user_id=wallet.user_id,
-                amount=amount,
-                kind=kind,
-                day=day,
-                order_id=order,
-                installment_id=installment,
-            )
+        row = Ledger(
+            user_id=wallet.user_id, amount=amount, kind=kind, day=day,
+            order_id=order, installment_id=installment,
         )
+        db.add(row)
+        return row
 
 
 def create_wallet(db, user_id, *, demo):
@@ -203,6 +201,13 @@ def overview(db, user):
             select(Ledger).where(Ledger.user_id == user.id).order_by(Ledger.id.desc())
         )
     )
+    details = {d.ledger_id: d for d in db.scalars(
+        select(PostingDetail).where(PostingDetail.user_id == user.id)
+    )}
+    recorded = set(db.scalars(select(ProfileEvent.id).where(
+        ProfileEvent.user_id == user.id, ProfileEvent.status == "recorded",
+        ProfileEvent.kind.in_(("expense", "optional")),
+    )))
     totals = {}
     categories = {}
     for row in transactions:
@@ -212,9 +217,9 @@ def overview(db, user):
         bucket = totals.setdefault(month, {"month": month, "income": 0, "expenses": 0})
         bucket["income" if row.amount > 0 else "expenses"] += abs(row.amount)
         if row.amount < 0 and row.order_id is None:
-            categories["Прочие расходы"] = (
-                categories.get("Прочие расходы", 0) - row.amount
-            )
+            category = details[row.id].category if row.id in details else None
+            category = category or "Прочие расходы"
+            categories[category] = categories.get(category, 0) - row.amount
     spent = {}
     for row in transactions:
         if row.order_id:
@@ -256,7 +261,10 @@ def overview(db, user):
             for order in orders
         ],
         "transactions": [
-            {"id": row.id, "day": row.day, "amount": row.amount, "kind": row.kind}
+            {"id": row.id, "day": row.day, "amount": row.amount, "kind": row.kind,
+             **({"label": details[row.id].label, "category": details[row.id].category,
+                 "source_day": details[row.id].source_day,
+                 "can_classify": details[row.id].event_id in recorded} if row.id in details else {})}
             for row in transactions
         ],
         "months": [totals[key] for key in sorted(totals)[-6:]],

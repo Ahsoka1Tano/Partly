@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, select, update
 
 from .agents import UNDERWRITER
+from . import personal
 from .auth import (
     COOKIE,
     current_user,
@@ -37,6 +38,7 @@ from .finance import (
 from .models import (
     CalendarEntry,
     CashObservation,
+    EventCategory,
     FinanceCalendar,
     Installment,
     Ledger,
@@ -146,20 +148,32 @@ class ProfilePayment(BaseModel):
 
     label: str = Field(max_length=80, pattern=r"\S")
     kind: FlowKind
+    category: str | None = Field(default=None, max_length=80)
+    mandatory: bool = True
     day: date
     amount: Annotated[int, Field(gt=0, le=MAX_MONEY, strict=True)]
     frequency: Literal["once", "weekly", "monthly"]
     status: Literal["planned", "confirmed", "recorded"]
 
 
-def event_row(row, as_of, execution=None):
+class Subscription(BaseModel):
+    title: str = Field(max_length=60, pattern=r"\S")
+    amount: Annotated[int, Field(gt=0, le=MAX_MONEY, strict=True)]
+    every: int = Field(ge=1, le=365)
+    unit: Literal["day", "week", "month", "year"]
+
+
+def event_row(row, as_of, execution=None, category=None):
     return {
-        "id": row.id, "label": row.label, "kind": row.kind, "day": row.day.isoformat(),
+        "id": row.id, "label": row.label, "kind": "expense" if row.kind == "optional" else row.kind,
+        "day": row.day.isoformat(),
+        **({"mandatory": False} if row.kind == "optional" else {}),
+        **({"category": category} if category else {}),
         "amount": row.amount, "frequency": row.frequency, "status": row.status,
         "settled_on": row.day.isoformat() if row.status == "recorded" else (
             execution.settled_on.isoformat() if execution and execution.settled_on else None
         ),
-        "locked": row.status == "recorded" or (row.frequency == "once" and row.day <= as_of),
+        "locked": row.status == "recorded" or (row.kind != "optional" and row.frequency == "once" and row.day <= as_of),
     }
 
 
@@ -172,7 +186,7 @@ def update_terms(calendar, data, day):
 
 
 def save_profile_event(db, wallet, data, day, row=None):
-    if row and (row.status == "recorded" or (row.frequency == "once" and row.day <= day)):
+    if row and (row.status == "recorded" or (row.kind != "optional" and row.frequency == "once" and row.day <= day)):
         raise HTTPException(409, "Прошедшее событие доступно только для просмотра")
     if data.status == "recorded":
         if data.day != day or data.frequency != "once" or (row and row.frequency != "once"):
@@ -181,9 +195,12 @@ def save_profile_event(db, wallet, data, day, row=None):
         raise HTTPException(422, "Укажите дату после текущей даты песочницы")
 
     label = data.label.strip()
+    kind = "optional" if data.kind == "expense" and not data.mandatory else data.kind
+    if kind == "optional" and (data.status == "confirmed" or data.frequency != "once"):
+        raise HTTPException(422, "Необязательную трату можно запланировать разово без автосписания")
     duplicate = select(ProfileEvent.id).where(
         ProfileEvent.user_id == wallet.user_id, ProfileEvent.label == label,
-        ProfileEvent.kind == data.kind, ProfileEvent.day == data.day,
+        ProfileEvent.kind == kind, ProfileEvent.day == data.day,
         ProfileEvent.frequency == data.frequency,
     )
     if row:
@@ -193,7 +210,7 @@ def save_profile_event(db, wallet, data, day, row=None):
     if data.status == "recorded" and row is None and db.scalar(
         select(ProfileEvent.id).where(
             ProfileEvent.user_id == wallet.user_id, ProfileEvent.label == label,
-            ProfileEvent.kind == data.kind, ProfileEvent.amount == data.amount,
+            ProfileEvent.kind == kind, ProfileEvent.amount == data.amount,
             ProfileEvent.frequency == "once", ProfileEvent.day > day,
         ).limit(1)
     ) is not None:
@@ -202,18 +219,26 @@ def save_profile_event(db, wallet, data, day, row=None):
     if row is None:
         row = ProfileEvent(user_id=wallet.user_id)
         db.add(row)
-    for name, value in data.model_dump().items():
+    for name, value in data.model_dump(exclude={"mandatory", "category"}).items():
         setattr(row, name, value)
-    row.label, row.known_on = label, day
+    row.label, row.known_on, row.kind = label, day, kind
+    db.flush()
+    category = (data.category or "").strip() if data.kind == "expense" else ""
+    if category:
+        db.merge(EventCategory(event_id=row.id, category=category))
+    else:
+        db.execute(delete(EventCategory).where(EventCategory.event_id == row.id))
     if data.status == "recorded":
         ledger_kind = {
             "income": "salary", "additional": "income", "expense": "living",
             "debt": "external_debt", "savings": "savings",
         }[data.kind]
         debit = data.kind in ("expense", "debt")
-        post(db, wallet, -data.amount if debit else data.amount, ledger_kind, day)
+        posting = post(db, wallet, -data.amount if debit else data.amount,
+                       "expense" if kind == "optional" else ledger_kind, day)
+        personal.publish(db, posting, row)
         observation = db.get(CashObservation, (wallet.user_id, day))
-        if observation and data.kind in ("income", "expense"):
+        if observation and kind in ("income", "expense"):
             field = "actual_income" if data.kind == "income" else "actual_expense"
             amount = getattr(observation, field) + data.amount
             if valid_money(amount):
@@ -221,7 +246,7 @@ def save_profile_event(db, wallet, data, day, row=None):
             else:
                 observation.reliable = False
     db.flush()
-    return event_row(row, day)
+    return event_row(row, day, category=category)
 
 
 def user_row(user):
@@ -300,6 +325,7 @@ def create_app(url=None):
         return {
             "demo_enabled": demo_enabled,
             "telegram_enabled": bool(configured_bot()),
+            "personal_sync": bool(configured_bot() and personal.enabled()),
         }
 
     @app.post("/api/telegram/link")
@@ -435,6 +461,9 @@ def create_app(url=None):
             day = today(db)
             terms = db.get(FinanceCalendar, user.id)
             events = list(profile_schedules(db, user.id))
+            categories = dict(db.execute(select(EventCategory.event_id, EventCategory.category)
+                .join(ProfileEvent, ProfileEvent.id == EventCategory.event_id)
+                .where(ProfileEvent.user_id == user.id)).all())
             executions = {
                 row.key: row for row in db.scalars(select(CalendarEntry).where(
                     CalendarEntry.user_id == user.id, CalendarEntry.key.like("@profile:%"),
@@ -443,7 +472,9 @@ def create_app(url=None):
             return {
                 "today": day, "income": terms.income, "monthly_expenses": terms.monthly_expenses,
                 "obligations_complete": terms.obligations_complete,
-                "events": [event_row(row, day, executions.get(f"@profile:{row.id}:{row.day}")) for row in events],
+                **personal.profile_data(db, user),
+                "events": [event_row(row, day, executions.get(f"@profile:{row.id}:{row.day}"),
+                                     categories.get(row.id)) for row in events],
                 "pending_obligations": [
                     {"event_id": int(row.key.split(":")[1]), "kind": row.kind,
                      "day": row.day, "amount": row.amount, "confirmed": row.confirmed}
@@ -451,6 +482,23 @@ def create_app(url=None):
                     if row.kind in ("expense", "debt") and not row.settled_on
                 ],
             }
+
+    @app.put("/api/financial-profile/transactions/{ledger_id}/mandatory")
+    def classify_expense(ledger_id: int, mandatory: bool, token: Token = None):
+        with transaction(engine, write=True) as db:
+            return personal.classify(db, current_user(db, token), ledger_id, mandatory)
+
+    @app.post("/api/financial-profile/subscriptions", status_code=201)
+    def add_subscription(data: Subscription, key: Key, token: Token = None):
+        with transaction(engine, write=True) as db:
+            user = current_user(db, token)
+            return idempotent(db, user.id, key, ["subscription", data.model_dump()],
+                              lambda: personal.change_subscription(db, user, data=data))
+
+    @app.delete("/api/financial-profile/subscriptions/{sub_id}")
+    def remove_subscription(sub_id: int, token: Token = None):
+        with transaction(engine, write=True) as db:
+            return personal.change_subscription(db, current_user(db, token), sub_id=sub_id)
 
     @app.put("/api/financial-profile")
     def update_own_financial_profile(data: CalendarSettings, token: Token = None):
@@ -491,7 +539,8 @@ def create_app(url=None):
                 if entry.settled_on:
                     return {"paid": 0}
                 wallet = db.get(Wallet, user.id)
-                post(db, wallet, -entry.amount, "living" if entry.kind == "expense" else "external_debt", day)
+                row = post(db, wallet, -entry.amount, "living" if entry.kind == "expense" else "external_debt", day)
+                personal.publish_entry(db, row, entry)
                 entry.settled_on = day
                 return {"paid": entry.amount}
 

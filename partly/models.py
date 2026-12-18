@@ -167,6 +167,31 @@ class Ledger(Base):
     installment_id: Mapped[int | None] = mapped_column(ForeignKey("installments.id"))
 
 
+class PostingDetail(Base):
+    """Provenance shared by Partly history and personal budget reconciliation."""
+    __tablename__ = "posting_details"
+    ledger_id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(index=True)
+    event_id: Mapped[int | None]
+    chat: Mapped[str | None]
+    operation_id: Mapped[int | None] = mapped_column(unique=True)
+    category: Mapped[str | None]
+    label: Mapped[str]
+    source_day: Mapped[date | None]
+
+
+class EventCategory(Base):
+    __tablename__ = "event_categories"
+    event_id: Mapped[int] = mapped_column(primary_key=True)
+    category: Mapped[str]
+
+
+class BudgetUpdate(Base):
+    __tablename__ = "budget_updates"
+    key: Mapped[str] = mapped_column(primary_key=True)
+    result: Mapped[dict] = mapped_column(JSON)
+
+
 class Notice(Base):
     __tablename__ = "notices"
     __table_args__ = (

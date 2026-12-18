@@ -65,7 +65,7 @@ def profile_schedules(db, user_id):
 
 def occurrences(schedules, start, end):
     for row in schedules:
-        if row.status == "recorded":
+        if row.status == "recorded" or row.kind == "optional":
             continue
         day = max(start, row.day)
         while day <= end:

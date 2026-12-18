@@ -19,6 +19,11 @@ def build_engine(url):
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=10000")
 
+    @event.listens_for(engine, "checkin")
+    def release_budget(connection, record):
+        if record.info.pop("budget", None) and connection is not None:
+            connection.execute("DETACH DATABASE budget")
+
     return engine
 
 

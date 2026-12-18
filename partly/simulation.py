@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, exists, func, or_, select, tuple_, update
 
 from .agents import REMINDER, classify_reminder
+from .personal import publish_entry, remove_mirrors
 from .calendar import occurrences, regular_flows
 from .database import transaction
 from .finance import create_wallet, pay, post, today
@@ -12,6 +13,7 @@ from .models import (
     CalendarEntry,
     CashObservation,
     Clock,
+    EventCategory,
     FinanceCalendar,
     Installment,
     Ledger,
@@ -55,7 +57,8 @@ def run_day(db, wallet, terms, day, entries, generated):
             kind = {"income": "salary", "additional": "income", "savings": "savings"}[
                 row.kind
             ]
-            post(db, wallet, row.amount, kind, day)
+            posting = post(db, wallet, row.amount, kind, day)
+            publish_entry(db, posting, row)
             row.settled_on = day
     if expense:
         regular = CalendarEntry(
@@ -76,13 +79,14 @@ def run_day(db, wallet, terms, day, entries, generated):
         if row.kind not in ("expense", "debt") or not row.confirmed:
             continue
         if wallet.balance - held >= row.amount:
-            post(
+            posting = post(
                 db,
                 wallet,
                 -row.amount,
                 "living" if row.kind == "expense" else "external_debt",
                 day,
             )
+            publish_entry(db, posting, row)
             row.settled_on = day
         else:
             held += row.amount
@@ -281,6 +285,7 @@ def rewind(db, expected_day):
     ).all()
     for user_id, amount in amounts:
         db.get(Wallet, user_id).balance -= amount
+    remove_mirrors(db, select(Ledger.id).where(posted))
     db.execute(delete(Ledger).where(posted))
     db.execute(update(Installment).where(Installment.paid > start).values(paid=None))
     db.execute(
@@ -324,6 +329,9 @@ def enrich_notices(engine, notices):
 
 
 def reset_demo(db, user: User):
+    remove_mirrors(db, select(Ledger.id).where(Ledger.user_id == user.id))
+    db.execute(delete(EventCategory).where(EventCategory.event_id.in_(
+        select(ProfileEvent.id).where(ProfileEvent.user_id == user.id))))
     orders = select(Order.id).where(Order.user_id == user.id)
     for model in (
         Ledger,
