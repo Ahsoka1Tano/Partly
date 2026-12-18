@@ -16,10 +16,16 @@ from sqlalchemy import select
 
 from .finance import post, today
 from .models import (
-    BudgetUpdate, CashObservation, EventCategory, Ledger, PostingDetail, ProfileEvent, User, Wallet,
+    BudgetUpdate,
+    CalendarEntry,
+    CashObservation,
+    Ledger,
+    PostingDetail,
+    ProfileEvent,
+    User,
+    Wallet,
 )
 from .risk import MAX_MONEY
-
 
 _borrowed = ContextVar("aisha_connection", default=None)
 
@@ -38,7 +44,7 @@ class BudgetConnection:
     def execute(self, sql, params=()):
         # Both applications have an operations table. Only qualify SQL from Aisha.
         sql = re.sub(r"\b(FROM|INTO|UPDATE) (operations|members|subscriptions|receipts|imports)\b",
-                     r"\1 budget.\2", sql, flags=re.I)
+                     r"\1 budget.\2", sql, flags=re.IGNORECASE)
         cursor = self.raw.cursor()
         cursor.row_factory = sqlite3.Row
         return cursor.execute(sql, params)
@@ -87,6 +93,13 @@ def kopecks(value):
     return int(amount)
 
 
+def budget_amount(amount):
+    rubles = amount / 100
+    if kopecks(rubles) != amount:
+        raise HTTPException(422, "Сумма слишком велика для бюджета Аиши")
+    return rubles
+
+
 def owner(bot, chat):
     member = bot["get_member"](chat, chat)
     if member:
@@ -120,7 +133,7 @@ def change_subscription(db, user, *, data=None, sub_id=None):
             if bot["find_subscription"](chat, chat, title):
                 raise HTTPException(409, "Такая подписка уже есть")
             return {"id": bot["save_subscription"](
-                chat, chat, owner(bot, chat), title, data.amount / 100, data.every, data.unit
+                chat, chat, owner(bot, chat), title, budget_amount(data.amount), data.every, data.unit
             )}
         if not any(s["id"] == sub_id for s in bot["list_subscriptions"](chat, chat)):
             raise HTTPException(404, "Подписка не найдена")
@@ -134,25 +147,25 @@ def publish(db, row, event, *, historical=False):
         return
     db.flush()
     user = db.get(User, row.user_id)
-    info = db.get(EventCategory, event.id)
-    category = info.category if info and row.amount < 0 else None
+    snapshot = row.event_data or event.snapshot()
+    label = snapshot["label"]
+    category = snapshot["category"] if row.amount < 0 else None
     detail = db.get(PostingDetail, row.id) or PostingDetail(
-        ledger_id=row.id, user_id=user.id, event_id=event.id, label=event.label, category=category
+        ledger_id=row.id, user_id=user.id, event_id=event.id, label=label, category=category
     )
     if linked(user):
         chat = int(user.telegram_chat)
         with budget(db) as (bot, _):
             if row.amount < 0:
-                category = category or bot["match_category"](event.label) or "Прочее"
+                category = category or bot["match_category"](label) or "Прочее"
                 detail.category = category
-            rubles = abs(row.amount) / 100
-            if kopecks(rubles) != abs(row.amount):
-                raise HTTPException(422, "Сумма слишком велика для бюджета Аиши")
+            rubles = budget_amount(abs(row.amount))
+            detail.exported = True
             detail.chat = str(chat)
             detail.operation_id = bot["save_operation"](
                 chat_id=chat, user_id=chat, chat_title=None, payer=owner(bot, chat),
                 counterparty=None, kind="income" if row.amount > 0 else "expense",
-                amount=rubles, category=category, raw_text=event.label,
+                amount=rubles, category=category, raw_text=label,
                 **({"created_at": f"{row.day}T12:00:00"} if historical else {}),
             )
     db.add(detail)
@@ -168,7 +181,7 @@ def publish_entry(db, row, entry):
 def remove_mirrors(db, rows):
     """Discard mirrored rows on rewind/reset before SQLite can reuse a ledger ID."""
     for detail in db.scalars(select(PostingDetail).where(PostingDetail.ledger_id.in_(rows))):
-        if detail.operation_id and not detail.source_day and enabled():
+        if detail.exported and detail.operation_id and enabled():
             BudgetConnection(db).execute(
                 "DELETE FROM operations WHERE id=? AND chat_id=? AND user_id=?",
                 (detail.operation_id, detail.chat, detail.chat),
@@ -181,15 +194,17 @@ def receive(db, user, operation, mandatory):
     debit = operation["kind"] == "expense"
     amount = kopecks(operation["amount"])
     category = operation["category"] if debit else None
-    kind = ("expense" if mandatory else "optional") if debit else "additional"
+    kind = "expense" if debit else "additional"
     label = category or ("Расход" if debit else "Доход")
     if (operation["raw_text"] or "").startswith("подписка "):
         label = operation["raw_text"][9:][:80]
     event = ProfileEvent(user_id=user.id, kind=kind, label=label, day=day,
-                         known_on=day, amount=amount, status="recorded", frequency="once")
+                         known_on=day, amount=amount, status="recorded", frequency="once",
+                         mandatory=mandatory if debit else True, category=category)
     db.add(event)
+    db.flush()
     row = post(db, db.get(Wallet, user.id), -amount if debit else amount,
-               "living" if debit and mandatory else operation["kind"], day)
+               "living" if debit and mandatory else operation["kind"], day, event_data=event.snapshot())
     db.flush()
     if mandatory and debit:
         adjust_observation(db, row, amount)
@@ -241,7 +256,8 @@ def classify(db, user, ledger_id, mandatory):
     if mandatory != (row.kind == "living"):
         adjust_observation(db, row, abs(row.amount) if mandatory else -abs(row.amount))
         row.kind = "living" if mandatory else "expense"
-        event.kind = "expense" if mandatory else "optional"
+        event.mandatory = mandatory
+        row.event_data = event.snapshot()
     return {"mandatory": mandatory}
 
 
@@ -267,13 +283,25 @@ def migrate(db, user):
         Ledger.id.not_in(select(PostingDetail.ledger_id).where(PostingDetail.chat.is_not(None))),
     ).order_by(Ledger.id.desc())))
     pending = []
-    for event in db.scalars(select(ProfileEvent).where(
-        ProfileEvent.user_id == user.id, ProfileEvent.status == "recorded",
-        ProfileEvent.kind.in_(("expense", "income", "additional", "optional")),
-    ).order_by(ProfileEvent.id.desc())):
-        kind = {"expense": "living", "optional": "expense", "income": "salary", "additional": "income"}[event.kind]
-        match = next((p for p in postings if p.day == event.day and p.kind == kind
-                      and abs(p.amount) == event.amount), None)
+    events = {e.id: e for e in db.scalars(select(ProfileEvent).where(
+        ProfileEvent.user_id == user.id,
+        ProfileEvent.kind.in_(("expense", "income", "additional")),
+    ).order_by(ProfileEvent.id.desc()))}
+    executions = db.scalars(select(CalendarEntry).where(
+        CalendarEntry.user_id == user.id, CalendarEntry.key.like("@profile:%"),
+        CalendarEntry.settled_on.is_not(None),
+    ))
+    settled = [(e, e.day, e.amount, e.kind) for e in events.values() if e.status == "recorded"]
+    for entry in executions:
+        event = events.get(int(entry.key.split(":")[1]))
+        if event and entry.kind in ("expense", "income", "additional"):
+            settled.append((event, entry.settled_on, entry.amount, entry.kind))
+    for event, day, amount, flow in settled:
+        kind = {"expense": "living" if event.mandatory else "expense",
+                "income": "salary", "additional": "income"}[flow]
+        match = next((p for p in postings if p.day == day and abs(p.amount) == amount
+                      and ((p.event_data and p.event_data["event_id"] == event.id)
+                           or (not p.event_data and p.kind == kind))), None)
         if match:
             postings.remove(match)
             pending.append((match, event))
@@ -285,12 +313,12 @@ def migrate(db, user):
         source_day = date.fromisoformat(op["created_at"][:10])
         labels = {(s or "").strip().casefold() for s in (op["category"], op["raw_text"])}
         pair = next(((p, e) for p, e in pending if p.amount == signed and p.day == source_day
-                     and e.label.casefold() in labels), None)
+                     and (p.event_data or e.snapshot())["label"].casefold() in labels), None)
         if pair:
             pending.remove(pair)
             row, event = pair
             db.merge(PostingDetail(user_id=user.id, event_id=event.id, ledger_id=row.id,
-                                   chat=str(chat), operation_id=op["id"], label=event.label,
+                                   chat=str(chat), operation_id=op["id"], label=(row.event_data or event.snapshot())["label"],
                                    category=op["category"]))
             counts["matched"] += 1
         else:
@@ -322,6 +350,7 @@ def migrate_linked(engine):
 
 if __name__ == "__main__":
     from dotenv import load_dotenv
+
     from .database import engine_from_env, initialize
 
     load_dotenv()

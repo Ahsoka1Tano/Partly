@@ -9,12 +9,15 @@ from secrets import compare_digest
 from aiogram.enums import ChatType
 from aiogram.methods import EditMessageText, SendMessage, SendPhoto
 from aiogram.types import (
-    BotCommand, BotCommandScopeAllPrivateChats, InlineKeyboardButton,
-    InlineKeyboardMarkup, MenuButtonWebApp, WebAppInfo,
+    BotCommand,
+    BotCommandScopeAllPrivateChats,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MenuButtonWebApp,
+    WebAppInfo,
 )
 
 from .aisha import COMMANDS
-
 
 MENU = [
     BotCommand(command="budget", description="Аиша · общий бюджет"),

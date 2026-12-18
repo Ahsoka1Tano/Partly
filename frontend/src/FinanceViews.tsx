@@ -15,6 +15,9 @@ export type CalendarEvent = {
   frequency: keyof typeof frequencies; status: keyof typeof statuses; settled_on: string | null; locked: boolean
 }
 
+const eventKindLabel = (event: CalendarEvent) =>
+  event.kind === 'expense' && event.mandatory === false ? 'Необязательный расход' : kinds[event.kind]
+
 const eventKinds = { expense: 'living', income: 'salary', additional: 'income', debt: 'external_debt', savings: 'savings' }
 const icons: Record<string, typeof Wallet> = {
   income: ArrowDownLeft, salary: Banknote, living: ReceiptText, expense: ArrowUpRight,
@@ -27,7 +30,7 @@ export function History({ overview, events, compact, showAll, pending, classify 
   overview: Overview; events: CalendarEvent[]; compact: boolean; showAll: () => void
 }) {
   const { transactions } = overview
-  // The ledger has no event ID. Only label one-to-one matches of settled events.
+  // Older ledger rows only have a date, amount and kind. Keep unambiguous matches.
   const key = (kind: string, date: string, amount: number) => [kind, date, Math.abs(amount)].join('/')
   const labels = new Map<string, string | null>()
   for (const event of events) {
@@ -139,7 +142,7 @@ export function Agenda({ overview, events, selected, select, edit, pending }: {
       const when = event.mandatory === false ? event.day : nextDate(event, selected ?? addDays(today, 1))
       if (!when || (when <= today && event.mandatory !== false) || (selected && when !== selected)) return []
       return [{ when, event, label: event.label, amount: event.amount, kind: eventKinds[event.kind],
-        description: (event.mandatory === false ? 'Необязательный расход' : kinds[event.kind]) + (event.frequency === 'once' ? '' : ' · ' + frequencies[event.frequency]) + (event.status === 'planned' ? ' · Предварительно' : '') }]
+        description: eventKindLabel(event) + (event.frequency === 'once' ? '' : ' · ' + frequencies[event.frequency]) + (event.status === 'planned' ? ' · Предварительно' : '') }]
     }),
     ...due.filter(p => !selected || p.due === selected).map(p => ({
       when: p.due, event: null, label: orders.find(o => o.id === p.order_id)?.items.map(i => i.name).join(', ') || 'Рассрочка',
@@ -194,7 +197,7 @@ export function Agenda({ overview, events, selected, select, edit, pending }: {
       </> : <p className="muted agenda-empty"><CalendarDays size={28} />{selected ? 'На эту дату ничего не запланировано.' : 'Пока нет запланированных операций.'}</p>}
       {events.some(e => e.locked) && <details><summary>Прошедшие записи</summary>
         <ul className="finance-events">{events.filter(e => e.locked).map(e => <li key={e.id}>
-          <div><strong>{e.label}</strong><small>{fullDate(e.day)} · {e.mandatory === false ? 'Необязательный расход' : kinds[e.kind]} · {e.settled_on ? 'Проведено' : statuses[e.status]}</small></div><b>{money(e.amount)}</b>
+          <div><strong>{e.label}</strong><small>{fullDate(e.day)} · {eventKindLabel(e)} · {e.settled_on ? 'Проведено' : statuses[e.status]}</small></div><b>{money(e.amount)}</b>
         </li>)}</ul>
       </details>}
     </div>

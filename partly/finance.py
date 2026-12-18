@@ -1,6 +1,6 @@
 import json
 from dataclasses import asdict
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import HTTPException
 from sqlalchemy import delete, select
@@ -15,8 +15,8 @@ from .models import (
     Notice,
     Operation,
     Order,
-    Product,
     PostingDetail,
+    Product,
     ProfileEvent,
     Quote,
     Selection,
@@ -52,7 +52,7 @@ def profile(db, user_id, installments=None):
     return risk_profile(db, wallet, today(db), installments)
 
 
-def post(db, wallet, amount, kind, day, *, order=None, installment=None):
+def post(db, wallet, amount, kind, day, *, order=None, installment=None, event_data=None):
     if wallet.balance + amount < 0:
         raise HTTPException(409, "Недостаточно средств на виртуальном балансе")
     if wallet.balance + amount > MAX_MONEY:
@@ -61,7 +61,7 @@ def post(db, wallet, amount, kind, day, *, order=None, installment=None):
         wallet.balance += amount
         row = Ledger(
             user_id=wallet.user_id, amount=amount, kind=kind, day=day,
-            order_id=order, installment_id=installment,
+            order_id=order, installment_id=installment, event_data=event_data,
         )
         db.add(row)
         return row
@@ -184,7 +184,31 @@ def payment_row(p):
     }
 
 
+DELIVERY_TIME = timedelta(weeks=3)
+
+
+def delivery(order, day):
+    age = day - order.day
+    if order.received_on:
+        stage = "received"
+    elif age >= DELIVERY_TIME:
+        stage = "ready"
+    elif age.days >= 14:
+        stage = "in_transit"
+    elif age.days >= 7:
+        stage = "packing"
+    else:
+        stage = "placed"
+    return {
+        "delivery_status": stage,
+        "ready_on": order.day + DELIVERY_TIME,
+        "received_on": order.received_on,
+        "completed": stage == "received",
+    }
+
+
 def overview(db, user):
+    day = today(db)
     installments = payments(db, user.id)
     snapshot = profile(db, user.id, installments)
     projection = forecast(snapshot)
@@ -218,7 +242,7 @@ def overview(db, user):
         bucket["income" if row.amount > 0 else "expenses"] += abs(row.amount)
         if row.amount < 0 and row.order_id is None:
             category = details[row.id].category if row.id in details else None
-            category = category or "Прочие расходы"
+            category = category or (row.event_data or {}).get("category") or "Прочие расходы"
             categories[category] = categories.get(category, 0) - row.amount
     spent = {}
     for row in transactions:
@@ -257,12 +281,14 @@ def overview(db, user):
                 "items": order.items,
                 "method": order.method,
                 "paid": spent.get(order.id, 0),
+                **delivery(order, day),
             }
             for order in orders
         ],
         "transactions": [
             {"id": row.id, "day": row.day, "amount": row.amount, "kind": row.kind,
-             **({"label": details[row.id].label, "category": details[row.id].category,
+             **(row.event_data or {}),
+             **({"event_id": details[row.id].event_id, "label": details[row.id].label, "category": details[row.id].category,
                  "source_day": details[row.id].source_day,
                  "can_classify": details[row.id].event_id in recorded} if row.id in details else {})}
             for row in transactions
@@ -273,6 +299,7 @@ def overview(db, user):
             {
                 "id": n.id,
                 "payment_id": n.installment_id,
+                "order_id": n.order_id,
                 "day": n.day,
                 "kind": n.kind,
                 "text": n.text,

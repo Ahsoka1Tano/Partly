@@ -2,9 +2,10 @@
 
 import os
 from contextvars import ContextVar
-from datetime import date
+from datetime import datetime
 from functools import wraps
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from aiogram.enums import ChatType
 from fastapi import HTTPException
@@ -13,7 +14,6 @@ from sqlalchemy import select
 from .database import transaction
 from .models import BudgetUpdate, User, Wallet
 from .personal import _borrowed, adapt_connection, budget, owner, receive, undo
-
 
 _request = ContextVar("personal_request", default=None)
 
@@ -86,13 +86,13 @@ def install_personal(legacy, engine):
                     if name == "pay_subscription":
                         sub = next((s for s in ns["list_subscriptions"](chat, chat)
                                     if s["id"] == args[0]), None)
-                        if not sub or sub["next_charge"] > date.today().isoformat():
+                        if not sub or sub["next_charge"] > datetime.now(ZoneInfo('Asia/Yekaterinburg')).date().isoformat():
                             raise HTTPException(409, "За этот период подписка уже оплачена")
                     if name == "apply_import":
                         job = ns["get_import"](args[0])
                         if not job or job["chat_id"] != chat or job["user_id"] != chat:
                             raise HTTPException(403, "Выписка из другого чата")
-                        if any(row["date"] > date.today().isoformat() for row in job["rows"]):
+                        if any(row["date"] > datetime.now(ZoneInfo('Asia/Yekaterinburg')).date().isoformat() for row in job["rows"]):
                             raise HTTPException(422, "В выписке есть будущая дата. Проверьте файл.")
                     if name == "delete_operation":
                         undo(db, user, args[0])

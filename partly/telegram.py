@@ -9,12 +9,16 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import CommandObject, CommandStart
-from aiogram.types import BotCommandScopeAllPrivateChats, CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BotCommandScopeAllPrivateChats,
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    Message,
+)
 from dotenv import load_dotenv
 from sqlalchemy import select
 
-from . import aisha
-from . import personal
+from . import aisha, personal
 from .auth import session_digest
 from .database import engine_from_env, initialize, transaction
 from .models import TelegramLink, User

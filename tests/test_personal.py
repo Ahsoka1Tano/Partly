@@ -1,20 +1,21 @@
 import asyncio
 import os
 import runpy
-from datetime import date
+from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from aiogram import Bot
 from aiogram.types import Update
 from fastapi.testclient import TestClient
+from test_aisha import Outbox
 
 from partly import telegram
 from partly.aisha_bridge import install
 from partly.database import build_engine
 from partly.main import create_app
-from test_aisha import Outbox
 
 pytestmark = pytest.mark.skipif(not os.getenv("TEST_AISHA_SCRIPT"), reason="requires AI-Shared-Budget")
 
@@ -72,8 +73,8 @@ def test_personal_both_directions(linked):
     send("Аиша отмена", 5)
     send("Аиша отмена", 5)
     assert view()["balance"] == 2_600_000
-    event = dict(label="Такси", amount=34567, kind="expense", status="recorded",
-                 frequency="once", day=view()["today"], mandatory=False, category="Транспорт")
+    event = {"label": "Такси", "amount": 34567, "kind": "expense", "status": "recorded",
+                 "frequency": "once", "day": view()["today"], "mandatory": False, "category": "Транспорт"}
     headers = {"Idempotency-Key": str(uuid4())}
     for _ in range(2):
         client.post("/api/financial-profile/events", json=event, headers=headers).raise_for_status()
@@ -96,7 +97,7 @@ def test_confirmations_and_subscriptions(linked):
     for mid in (6, 7):
         send("", mid, callback=f"rc:ok:{receipt}")
     assert balance() == 2498999
-    csv = f"Дата операции;Сумма операции;Описание\n{date.today():%d.%m.%Y};-200,01;Кафе\n"
+    csv = f"Дата операции;Сумма операции;Описание\n{datetime.now(ZoneInfo('Asia/Yekaterinburg')).date():%d.%m.%Y};-200,01;Кафе\n"
     rows = bot["read_statement"]("test.csv", csv.encode())
     assert len(rows) == 1
     rows[0]["category"] = "Кафе"
@@ -115,7 +116,7 @@ def test_confirmations_and_subscriptions(linked):
 
 def test_import_rollback(linked):
     client, bot, send = linked
-    rows = [{"date": date.today().isoformat(), "text": "Кафе", "category": "Кафе",
+    rows = [{"date": datetime.now(ZoneInfo('Asia/Yekaterinburg')).date().isoformat(), "text": "Кафе", "category": "Кафе",
              "kind": "expense", "amount": amount} for amount in (100, 24901)]
     job = bot["create_import"](42, 42, "Тест", rows)
     send("", 14, callback=f"im:ok:{job}")
@@ -140,7 +141,7 @@ def test_history_reconnect_and_classification(linked):
     key = {"Idempotency-Key": str(uuid4())}
     for _ in range(2):
         response = client.post("/api/financial-profile/subscriptions", headers=key,
-                               json=dict(title="Кино", amount=9000, every=2, unit="week"))
+                               json={"title": "Кино", "amount": 9000, "every": 2, "unit": "week"})
         response.raise_for_status()
     assert len(bot["list_subscriptions"](42, 42)) == 1
     client.delete("/api/financial-profile/subscriptions/" + str(response.json()["id"])).raise_for_status()
@@ -165,8 +166,8 @@ def test_existing_history(tmp_path, monkeypatch):
         day = client.get("/api/overview").json()["today"]
         for title in ("Кафе", "Книга"):
             client.post("/api/financial-profile/events", headers={"Idempotency-Key": str(uuid4())},
-                        json=dict(label=title, amount=15000, day=day, kind="expense",
-                                  status="recorded", frequency="once")).raise_for_status()
+                        json={"label": title, "amount": 15000, "day": day, "kind": "expense",
+                                  "status": "recorded", "frequency": "once"}).raise_for_status()
         for chat, text in [(42, "Кафе"), (42, "Метро"), (-42, "Общий")]:
             bot["save_operation"](chat_id=chat, user_id=42, payer="Тест", chat_title=None,
                 counterparty=None, kind="expense", amount=150, category=text, raw_text=text,
