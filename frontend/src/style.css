@@ -531,6 +531,7 @@ summary { cursor: pointer; font-weight: 560; }
 .calendar .row-actions { margin-bottom: 16px; }
 .calendar .row-actions button { flex: 1; }
 .calendar.compact .finance-baseline { border: 0; margin: 0; padding: 0; }
+.calendar.compact .finance-baseline + .finance-baseline { margin-top: 16px; }
 .calendar time { font-size: 14px; }
 .finance-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .finance-fields input { width: 100%; }
