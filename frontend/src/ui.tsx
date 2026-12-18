@@ -83,38 +83,6 @@ export function Modal({ title, children, close: onDismiss, wide = false }: { tit
   </dialog>
 }
 
-export function BudgetCalendar({ forecast }: Pick<Overview, 'forecast'>) {
-  const [selected, setSelected] = useState('')
-  const { days } = forecast
-  if (!days.length) return null
-  const current = days.find(item => item.day === selected) ?? days[0]
-  const offset = (new Date(days[0].day).getUTCDay() + 6) % 7
-  return <section className="card span-2 budget">
-    <div className="section-heading">
-      <h2>Остаток бюджета по дням</h2>
-      <span className="muted">{day(days[0].day)} — {day(days[days.length - 1].day)}</span>
-    </div>
-    <div className="budget-grid">
-      {['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map(label => <small key={label}>{label}</small>)}
-      {days.map((item, index) => <button key={item.day}
-        style={index === 0 ? { gridColumnStart: offset + 1 } : undefined}
-        aria-pressed={current.day === item.day}
-        aria-label={day(item.day) + ', ' + money(item.cash)}
-        className={item.cash < 0 ? 'deficit' : ''}
-        onClick={() => setSelected(item.day)}>
-        <time dateTime={item.day}>{Number(item.day.slice(-2))}</time>
-        <span>{money(item.cash)}</span>
-      </button>)}
-    </div>
-    <div className="budget-detail" aria-live="polite">
-      <div><span>Остаток на {day(current.day)}</span><strong>{money(current.cash)}</strong></div>
-      <div><span>Расходы к этой дате</span><b>{money(current.expenses + forecast.reserved_expenses)}</b></div>
-      <div><span>Долги к этой дате</span><b>{money(current.debts)}</b></div>
-      <div><span>Резерв</span><b>{money(current.reserve)}</b></div>
-    </div>
-  </section>
-}
-
 export function LimitChain({ overview }: { overview: Overview }) {
   const { forecast } = overview
   const limiting = forecast.days.find((item) => item.day === forecast.limiting_date)

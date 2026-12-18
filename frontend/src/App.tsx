@@ -4,12 +4,13 @@ import {
   ShoppingBag, SlidersHorizontal, UserRound, Wallet, CreditCard,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { api, ApiError, createIdempotentPost, day, ledgerLabels, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
+import { api, ApiError, createIdempotentPost, day, mode, money, type Decision, type Order, type Overview, type Payment, type Product, type Selections, type User } from './api'
 import { Admin } from './Admin'
-import { Categories, diverseProducts } from './Categories'
+import { Categories, categoryIcons, diverseProducts } from './Categories'
 import { SortMenu } from './SortMenu'
+import { Forecast, Spending } from './FinanceViews'
 import { FinancialProfile } from './FinancialProfile'
-import { addDays, AvatarMark, BudgetCalendar, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
+import { addDays, AvatarMark, LimitChain, Logo, Modal, ProductImage, Ribbon, statusLabels, type Part } from './ui'
 
 const emptySelections: Selections = { cart: [], favorite: [] }
 const sections = [
@@ -309,7 +310,7 @@ export function App() {
   const today = overview?.today ?? todayIso()
   const productById = (id: number) => products.find((p) => p.id === id)
   const orderTitle = (order: Order) => order.items.map((item) => item.name).join(', ')
-  const orderPayments = (order: Order) => overview?.payments.filter((p) => p.order_id === order.id) ?? []
+  const orderPayments = (orderId: number) => overview?.payments.filter(p => p.order_id === orderId) ?? []
   const isSummary = financeTab === 'Обзор'
   const overdueCount = overview?.payments.filter((p) => p.status === 'overdue').length ?? 0
 
@@ -324,7 +325,7 @@ export function App() {
   function productCard(product: Product) {
     const favorite = selections.favorite.includes(product.id)
     const inCart = selections.cart.includes(product.id)
-    return <article className="product" key={product.id}>
+    return <article className={product.card ? 'product' : 'product everyday'} key={product.id}>
       <a className="product-visual" href={'#product/' + product.id} tabIndex={-1} aria-hidden="true"><ProductImage product={product} /></a>
       <button className={`icon favorite ${favorite ? 'selected' : ''}`} aria-pressed={favorite} aria-label={`В избранное: ${product.name}`} disabled={pending} onClick={e => toggleFavorite(product.id, e.currentTarget)}><Heart size={18} /></button>
       <div className="product-body">
@@ -346,14 +347,14 @@ export function App() {
     return <div className={`pay-row ${payment.status}`} key={payment.id}>
       <time className="pay-date" dateTime={payment.due}><b>{date.getDate()}</b><small>{date.toLocaleDateString('ru-RU', { month: 'short' }).replace('.', '')}</small></time>
       {first && <ProductImage product={first} className="thumb" />}
-      <div className="pay-main"><strong>{order ? orderTitle(order) : 'Рассрочка'}</strong><small>Платёж {payment.number} из {order ? orderPayments(order).length : 4}</small></div>
+      <div className="pay-main"><strong>{order ? orderTitle(order) : 'Рассрочка'}</strong><small>Платёж {payment.number} из {order ? orderPayments(order.id).length : 4}</small></div>
       <div className="pay-end"><strong>{money(payment.amount)}</strong><span className={`status ${payment.status}`}>{statusLabels[payment.status]}</span></div>
       {actions && payment.status !== 'paid' && <button className={`button ${payment.status === 'overdue' ? 'danger' : 'ghost'} small`} disabled={pending} onClick={() => void pay(payment)}>Оплатить</button>}
     </div>
   }
 
   function installmentCard(order: Order) {
-    const rows = orderPayments(order)
+    const rows = orderPayments(order.id)
     const next = rows.find((p) => p.status !== 'paid')
     const done = order.paid >= order.total
     const first = productById(order.items[0]?.id)
@@ -363,7 +364,7 @@ export function App() {
         <div><h3>{orderTitle(order)}</h3><p className="muted">Оформлена {day(order.day)}</p></div>
         <div className="plan-total"><strong>{money(order.total)}</strong><small>{done ? 'Погашена' : `Осталось ${money(order.total - order.paid)}`}</small></div>
       </header>
-      <Ribbon parts={rows.map((p) => ({ amount: p.amount, due: p.due, status: p.status }))} label={`График платежей: ${orderTitle(order)}`} />
+      <Ribbon parts={rows} label={`График платежей: ${orderTitle(order)}`} />
       {!done && <div className="plan-actions">
         {next && <button className={`button ${next.status === 'overdue' ? 'danger' : 'primary'}`} disabled={pending} onClick={() => void pay(next)}>
           {next.status === 'overdue' ? 'Оплатить просроченный' : 'Оплатить следующий'}, {money(next.amount)}</button>}
@@ -375,6 +376,16 @@ export function App() {
   function analyticsChart() {
     if (!overview?.months.length) return <p className="muted">График появится после первой операции.</p>
     const max = Math.max(1, ...overview.months.flatMap((month) => [month.income, month.expenses]))
+    if (overview.months.length === 1) {
+      const row = overview.months[0]
+      return <>
+        <p className="period">{new Date(row.month + '-01T12:00:00').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}</p>
+        <ul className="bars">
+          <li>Доходы<b>{money(row.income)}</b><i style={{ width: `${row.income / max * 100}%` }} /></li>
+          <li className="spent">Расходы<b>{money(row.expenses)}</b><i style={{ width: `${row.expenses / max * 100}%` }} /></li>
+        </ul>
+      </>
+    }
     return <><div className="chart-legend"><span className="income">Доходы</span><span className="expense">Расходы</span></div>
       <div className="chart">{overview.months.map((month, index) => <div className="chart-item" key={month.month}>
         <div className="bar-pair" role="img" aria-label={`${month.month}: доходы ${money(month.income)}, расходы ${money(month.expenses)}`}>
@@ -396,17 +407,6 @@ export function App() {
 
   return <>
     <header className="top">
-      <nav className="nav" aria-label="Основная навигация"><div className="wrapper nav-inner">
-        {sections.map(([key, title, Icon]) => <a key={key} className={key === 'home' || key === 'finance' ? undefined : 'desktop-nav'} href={'#' + key}
-          aria-current={page === key || (key === 'home' && (page === 'catalog' || selectedProduct)) ? 'page' : undefined} aria-label={key === 'finance' ? title : undefined}>
-          <Icon size={18} /><span className={key === 'finance' || key === 'home' ? 'desktop-title' : undefined}>{title}</span>
-          {key === 'home' && <span className="mobile-title">Главная</span>}
-          {key === 'finance' && <span className="mobile-title">Финансы{overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</span>}
-          {key === 'payments' && overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</a>)}
-        <button className="mobile-nav mobile-categories" aria-controls="market-categories" aria-haspopup="dialog" aria-expanded={categoriesOpen} onClick={() => setCategoriesOpen(!categoriesOpen)}><Grid2X2 size={18} /><span>Категории</span></button>
-        <a className="mobile-nav mobile-cart counted" href="#cart" aria-current={page === 'cart' ? 'page' : undefined}><ShoppingBag size={18} /><span>Корзина</span>{cart.length > 0 && <b className="count-badge">{cart.length}</b>}</a>
-        <a className="mobile-nav mobile-profile" href="#settings" aria-current={page === 'settings' ? 'page' : undefined}><UserRound size={18} /><span>Профиль</span></a>
-      </div></nav>
       <div className="wrapper top-inner">
         <a className="logo" href="#home" aria-label="Partly, главная"><Logo /></a>
         <button className="category-toggle" aria-haspopup="dialog" aria-controls="market-categories" aria-expanded={categoriesOpen}
@@ -429,7 +429,32 @@ export function App() {
     </header>
     {categoriesOpen && <Categories categories={categories} current={category} onPick={resetCatalog} close={() => setCategoriesOpen(false)} />}
 
-    <main key={page} className={`wrapper main page-${selectedProduct ? 'product' : page}`}>
+    <div className="wrapper workspace">
+      <aside className="side">
+      <nav className="nav" aria-label="Основная навигация"><div className="nav-inner">
+        {sections.map(([key, title, Icon]) => <a key={key} className={key === 'home' || key === 'finance' ? undefined : 'desktop-nav'} href={'#' + key}
+          aria-current={page === key || (key === 'home' && (page === 'catalog' || selectedProduct)) ? 'page' : undefined} aria-label={key === 'finance' ? title : undefined}>
+          <Icon size={18} /><span className={key === 'finance' || key === 'home' ? 'desktop-title' : undefined}>{title}</span>
+          {key === 'home' && <span className="mobile-title">Главная</span>}
+          {key === 'finance' && <span className="mobile-title">Финансы{overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</span>}
+          {key === 'payments' && overdueCount > 0 && <em className="nav-alert" aria-label="Есть просрочка" />}</a>)}
+        <button className="mobile-nav mobile-categories" aria-controls="market-categories" aria-haspopup="dialog" aria-expanded={categoriesOpen} onClick={() => setCategoriesOpen(!categoriesOpen)}><Grid2X2 size={18} /><span>Категории</span></button>
+        <a className="mobile-nav mobile-cart counted" href="#cart" aria-current={page === 'cart' ? 'page' : undefined}><ShoppingBag size={18} /><span>Корзина</span>{cart.length > 0 && <b className="count-badge">{cart.length}</b>}</a>
+        <a className="mobile-nav mobile-profile" href="#settings" aria-current={page === 'settings' ? 'page' : undefined}><UserRound size={18} /><span>Профиль</span></a>
+      </div></nav>
+      {(page === 'home' || page === 'catalog') && <div className="browse" aria-label="Разделы каталога">
+        <h2>Категории</h2>
+        {categories.slice(0, 8).map(name => {
+          const Icon = categoryIcons[name] ?? Package
+          return <button key={name} aria-pressed={name === category} onClick={() => resetCatalog(name)}>
+            <Icon size={18} />{name}
+          </button>
+        })}
+        <button className="browse-more" onClick={() => setCategoriesOpen(true)}>Все категории <ChevronRight size={17} /></button>
+      </div>}
+      </aside>
+
+    <main key={page} className={`main page-${selectedProduct ? 'product' : page}`}>
       {message && <p className="toast" role="status"><CircleCheck size={18} />{message}</p>}
       {error && !modal && <p className="error" role="alert"><CircleAlert size={18} />{error}</p>}
       {loading && <p className="muted loading" role="status">Загружаем Partly…</p>}
@@ -437,15 +462,22 @@ export function App() {
       {(page === 'home' || page === 'catalog') && !loading && <section aria-labelledby="market-title">
         <div className="market-bar">
           <h1 id="market-title">{category || (search.trim() ? `Поиск «${search}»` : 'Все товары')} <span>{visible.length}</span></h1>
+          {(category || search.trim()) && <button className="filter-reset" onClick={() => resetCatalog()}><X size={15} />Сбросить</button>}
           <SortMenu value={sort} onChange={setSort} />
         </div>
+        {!category && !search.trim() && <div className="mobile-filters">
+          {categories.slice(0, 6).map(name => {
+            const Icon = categoryIcons[name] ?? Package
+            return <button key={name} onClick={() => resetCatalog(name)}><Icon size={16} />{name}</button>
+          })}
+        </div>}
         {page === 'catalog' && !visible.length && emptyState(Search, 'Ничего не нашлось. Попробуйте другое слово или выберите все товары.', { label: 'Показать все товары', onClick: () => resetCatalog() })}
         <div className="products">{visible.map(productCard)}</div>
       </section>}
 
       {selectedProduct && <>
         <a className="link back" href="#catalog"><ArrowLeft size={17} />К каталогу</a>
-        <article className="detail">
+        <article className={selectedProduct.card ? 'detail' : 'detail everyday-detail'}>
           <ProductImage product={selectedProduct} className="detail-image" />
           <div className="detail-body">
             <p className="product-category">{selectedProduct.category}</p>
@@ -535,47 +567,38 @@ export function App() {
               <button key={tab} aria-pressed={financeTab === tab} onClick={() => setFinanceTab(tab)}>{tab}</button>)}
           </div>
           {isSummary && <>
-            <section className="wallet">
-              <span><Wallet size={19} />Виртуальный баланс</span>
-              <strong>{money(overview.balance)}</strong>
-              <button className="button" onClick={() => { setError(''); setModal('topup') }}><Plus size={18} />Пополнить</button>
+            <section className="accounts">
+              <div className="wallet">
+                <span><Wallet size={19} />Виртуальный баланс</span>
+                <strong key={overview.balance}>{money(overview.balance)}</strong>
+                <button className="button" onClick={() => { setError(''); setModal('topup') }}><Plus size={18} />Пополнить</button>
+              </div>
+              <div className="credit">
+                <button onClick={() => setModal('limit')}>
+                  <span><CreditCard />Лимит частями</span><strong>{money(overview.limit)}</strong>
+                  <small>Расчёт лимита <ChevronRight size={15} /></small>
+                </button>
+                <a href="#installments">
+                  <span><Layers />Долг по рассрочкам</span><strong>{money(overview.debt)}</strong>
+                  <small>Мои рассрочки <ChevronRight size={15} /></small>
+                </a>
+              </div>
             </section>
-            <section className="credit card">
-              <button onClick={() => setModal('limit')}>
-                <span><CreditCard />Лимит частями</span><strong>{money(overview.limit)}</strong>
-                <small>Расчёт лимита <ChevronRight size={15} /></small>
-              </button>
-              <a href="#installments">
-                <span><Layers />Долг по рассрочкам</span><strong>{money(overview.debt)}</strong>
-                <small>Мои рассрочки <ChevronRight size={15} /></small>
-              </a>
-            </section>
+            <Forecast forecast={overview.forecast} />
             <section className="card span-2 nearest">
               <div className="section-heading"><h2>{overdueCount ? 'Просрочено' : 'Ближайший платёж'}</h2><a className="link" href="#payments">Все платежи <ChevronRight size={16} /></a></div>
-              {overview.next_payment ? paymentRow(overview.next_payment) : <p className="muted">Предстоящих платежей нет</p>}
+              {overview.next_payment ? <>
+                {paymentRow(overview.next_payment)}
+                <Ribbon parts={orderPayments(overview.next_payment.order_id)} />
+              </> : <p className="muted">Предстоящих платежей нет</p>}
             </section>
           </>}
-          {(isSummary || financeTab === 'Календарь') && <FinancialProfile today={overview.today} refreshed={refresh} compact={isSummary} />}
-          {financeTab === 'Календарь' && <BudgetCalendar key={overview.today} forecast={overview.forecast} />}
+          {financeTab !== 'Аналитика' && <FinancialProfile key={overview.today} overview={overview} refreshed={refresh} tab={financeTab}
+            openTab={tab => { setFinanceTab(tab); window.scrollTo(0, 0) }} />}
           {financeTab === 'Аналитика' && <>
             <section className={hasExpenses ? 'card' : 'card span-2'}><h2>Доходы и расходы</h2>{analyticsChart()}</section>
-            {hasExpenses && <section className="card"><h2>Куда уходят деньги</h2>
-              {(() => {
-                const entries = Object.entries(overview.categories).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1])
-                const max = entries[0][1]
-                return <ul className="bars">{entries.map(([name, value], index) => <li key={name}><span>{name}</span><b>{money(value)}</b><i style={{ width: `${value / max * 100}%`, animationDelay: `${index * 10}ms` }} /></li>)}</ul>
-              })()}
-            </section>}
+            {hasExpenses && <Spending categories={overview.categories} />}
           </>}
-          {(isSummary || financeTab === 'Операции') && <section key={financeTab} className={isSummary ? 'card' : 'card span-2'}>
-            <div className="section-heading"><h2>{isSummary ? 'Последние операции' : 'История операций'}</h2>
-              {isSummary && <button className="link" onClick={() => { setFinanceTab('Операции'); window.scrollTo(0, 0) }}>Все <ChevronRight size={16} /></button>}
-            </div>
-            {overview.transactions.length ? <div className="ledger">{overview.transactions.slice(0, isSummary ? 4 : undefined).map((t) => <div className="ledger-row" key={t.id}>
-              <span>{ledgerLabels[t.kind] ?? t.kind}</span><small className="muted">{day(t.day)}</small>
-              <strong className={t.amount > 0 ? 'plus' : ''}>{t.amount > 0 ? '+' : ''}{money(t.amount)}</strong>
-            </div>)}</div> : <p className="muted">Операций пока нет.</p>}
-          </section>}
         </div>}
 
         {overview && page === 'notices' && (overview.notices.length ? <div className="card">
@@ -590,13 +613,15 @@ export function App() {
             <span className="avatar big"><AvatarMark name={user.name} /></span>
             <div><h2>{user.name}</h2><p className="muted">{user.is_demo ? 'Демонстрационный профиль' : user.email}</p></div>
           </section>
-          {(telegramEnabled || user.telegram_linked) && <section className="card">
+          <section className="card">
             <h2><img className="aisha-logo" src="/aisha.jpg" width="44" height="44" alt="Аиша" /> Напоминания в Telegram</h2>
-            <p className="muted">{user.telegram_linked ? 'Аиша подключена. Напоминания о платежах приходят в Telegram и остаются в Partly.' : 'Подключите Аишу, чтобы получать напоминания о платежах в Telegram.'}</p>
+            <p className="muted">{user.telegram_linked ? 'Аиша подключена. Напоминания о платежах приходят в Telegram и остаются в Partly.'
+              : telegramEnabled ? 'Подключите Аишу, чтобы получать напоминания о платежах в Telegram.'
+              : 'Бот отключён на этом сервере. Напоминания о платежах доступны в Partly.'}</p>
             <div className="row-actions">
               {user.telegram_linked ? <button className="button ghost" disabled={pending} onClick={() => void run(async () => {
                 await api('/telegram/link', 'DELETE'); setTelegramLink(''); setUser(await api<User>('/me'))
-              })}>Отключить Telegram</button> : <button className="button primary" disabled={pending} onClick={() => void run(async () => {
+              })}>Отключить Telegram</button> : <button className="button primary" disabled={pending || !telegramEnabled} onClick={() => void run(async () => {
                 setTelegramLink((await api<{ url: string }>('/telegram/link', 'POST')).url)
               })}>Подключить Telegram</button>}
               {telegramLink && !user.telegram_linked && <>
@@ -604,7 +629,7 @@ export function App() {
                 <button className="link" disabled={pending} onClick={() => void run(async () => { setUser(await api<User>('/me')) })}>Проверить подключение</button>
               </>}
             </div>
-          </section>}
+          </section>
           <section className="card profile-links">
             <a className="button ghost" href="#orders"><Package size={17} />Заказы</a>
             <a className="button ghost" href="#finance"><Wallet size={17} />Partly Финансы</a>
@@ -633,6 +658,7 @@ export function App() {
       {!loading && ((page.startsWith('product/') && !selectedProduct) || (!heading && !selectedProduct && !['home', 'admin'].includes(page))) &&
         emptyState(Search, 'Такой страницы нет.', { label: 'Начать покупки', onClick: () => resetCatalog() })}
     </main>
+    </div>
 
     <footer className="footer"><div className="wrapper footer-inner">
       <span className="logo small"><Logo /></span>
@@ -672,6 +698,7 @@ export function App() {
         const total = basket.reduce((sum, p) => sum + p.price, 0)
         const count = basket[0]?.count ?? 4
         const amounts = decision?.amounts.length ? decision.amounts : splitAmounts(total, count)
+        const remaining = (decision?.total ?? total) - amounts[0]
         const items = <div className="checkout-items">
           {basket.map((p) => <div className="cart-row" key={p.id}>
             <ProductImage product={p} className="thumb" />
@@ -683,15 +710,17 @@ export function App() {
           {basket.length > 2
             ? <details><summary>Состав заказа · {basket.length} {plural(basket.length, 'товар', 'товара', 'товаров')}</summary>{items}</details>
             : items}
-          <div className="checkout-total"><span>Итого</span><strong>{money(total)}</strong></div>
-          <section className="schedule">
-            <h3><i className="parts-mark" aria-hidden="true" />{decision && !decision.approved ? 'Запрошенный график' : 'Частями без переплаты'}</h3>
-            <Ribbon parts={previewParts(amounts, decision?.dates)} />
-            {overview && <dl className="conditions">
-              <div><dt>Доступный лимит</dt><dd>{money(decision?.limit ?? overview.limit)}</dd></div>
-              <div><dt>Текущий долг</dt><dd>{money(overview.debt)}</dd></div>
-            </dl>}
-          </section>
+          {(!decision || decision.approved) && <>
+            <div className="checkout-total"><span>Итого</span><strong>{money(total)}</strong></div>
+            <section className="schedule">
+              <h3><i className="parts-mark" aria-hidden="true" />Частями без переплаты</h3>
+              <Ribbon parts={previewParts(amounts, decision?.dates)} />
+              {overview && <dl className="conditions">
+                <div><dt>Доступный лимит</dt><dd>{money(decision?.limit ?? overview.limit)}</dd></div>
+                <div><dt>Текущий долг</dt><dd>{money(overview.debt)}</dd></div>
+              </dl>}
+            </section>
+          </>}
           {!decision && <div className="choice">
             <button className="option" disabled={pending} onClick={() => void quote()}>
               <Layers size={22} /><span><b>Проверить оплату частями</b><small>Узнать решение без списания денег</small></span>
@@ -705,11 +734,27 @@ export function App() {
             <div className="verdict-head">{decision.approved ? <CircleCheck size={24} /> : <CircleAlert size={24} />}<strong>{decision.approved ? 'Одобрено' : 'Не одобрено'}</strong>
               <span className={`source ${decision.mode}`}>{decision.mode === 'gigachat' ? 'Объяснение GigaChat' : 'Шаблонный режим'}</span></div>
             <p className="verdict-text">{decision.text}</p>
-            <div className="meter" role="img" aria-label={`Сумма после первого платежа ${money(decision.total - (decision.amounts[0] ?? 0))} при лимите ${money(decision.limit)}`}>
-              <div className="meter-track"><i className={decision.total - (decision.amounts[0] ?? 0) > decision.limit ? 'over' : ''} style={{ width: `${Math.min(100, decision.limit ? (decision.total - (decision.amounts[0] ?? 0)) / decision.limit * 100 : 100)}%` }} /></div>
-              <div className="meter-legend"><span>В рассрочку {money(decision.total - (decision.amounts[0] ?? 0))}</span><span>Лимит {money(decision.limit)}</span></div>
-            </div>
-            {decision.limit_text && decision.limit_text !== decision.text && <p className="verdict-limit">{decision.limit_text}</p>}
+            {decision.approved ? <>
+              <div className="meter" role="img" aria-label={`Сумма после первого платежа ${money(remaining)} при лимите ${money(decision.limit)}`}>
+                <div className="meter-track"><i style={{ width: `${Math.min(100, decision.limit ? remaining / decision.limit * 100 : 100)}%` }} /></div>
+                <div className="meter-legend"><span>В рассрочку {money(remaining)}</span><span>Лимит {money(decision.limit)}</span></div>
+              </div>
+              {decision.limit_text && decision.limit_text !== decision.text && <p className="verdict-limit">{decision.limit_text}</p>}
+            </> : <>
+              <dl className="receipt">
+                <div><dt>{basket.length === 1 ? 'Стоимость товара' : 'Стоимость заказа'}</dt><dd>{money(decision.total)}</dd></div>
+                <div><dt>Первый взнос</dt><dd>{money(amounts[0])}</dd></div>
+                <div><dt>Остаток к оплате частями</dt><dd>{money(remaining)}</dd></div>
+                <div><dt>Доступный лимит</dt><dd>{money(decision.limit)}</dd></div>
+                <div className={remaining > decision.limit ? 'negative' : ''}><dt>Превышение лимита</dt><dd>{money(Math.max(0, remaining - decision.limit))}</dd></div>
+              </dl>
+              <p className="muted fine">Сравниваем с лимитом только остаток после первого взноса. Деньги не списаны.</p>
+              <details className="calculation"><summary>Подробнее о расчёте</summary>
+                <Ribbon parts={previewParts(amounts, decision.dates)} label="Запрошенный график" />
+                {overview && <p>Текущий долг {money(overview.debt)}</p>}
+                {decision.limit_text && decision.limit_text !== decision.text && <p>{decision.limit_text}</p>}
+              </details>
+            </>}
             {decision.approved && <button className="button primary block large" disabled={pending} onClick={() => void purchase('bnpl')}>Оформить частями · сегодня {money(decision.amounts[0] ?? 0)}</button>}
             {!decision.approved && <div className="row-actions">
               <button className="button primary" onClick={() => { setError(''); setModal('topup') }}>Пополнить баланс</button>

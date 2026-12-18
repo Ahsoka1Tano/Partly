@@ -2,7 +2,7 @@ import { Backpack, Diamond, Lamp, Mountain, Shield, Sparkles, Tent, Telescope, V
 import { useDialog } from './ui'
 import type { Product } from './api'
 
-const icons: Record<string, typeof Package> = {
+export const categoryIcons: Record<string, typeof Package> = {
   'Снаряжение и маскировка': Tent, 'Артефакты и освещение': Sparkles, 'Броня и защита': Shield,
   'Снаряжение и стрельба': Mountain, 'Снаряжение и освещение': Lamp, 'Реликвии и ювелирные изделия': Diamond,
   'Оружие и защита': Shield, 'Магические артефакты и снаряжение': Sparkles, 'Артефакты и прорицание': Telescope,
@@ -40,7 +40,7 @@ export function Categories({ categories, current, onPick, close: onDismiss }: {
       </header>
       <ul className="category-options">
         {['', ...categories].map((name) => {
-          const Icon = name ? icons[name] ?? Package : Grid2X2
+          const Icon = name ? categoryIcons[name] ?? Package : Grid2X2
           return <li key={name}><button aria-pressed={name === current} onClick={() => onPick(name)}>
             <Icon size={18} /><span>{name || 'Все товары'}</span>
           </button></li>
