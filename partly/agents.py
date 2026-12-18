@@ -1,8 +1,8 @@
 """Two LangGraph agents: the underwriter explains a decision, the reminder
 writes a payment notice.
 
-Deterministic code decides and computes every amount. The agents receive a
-ready sentence built from those facts, and GigaChat may only rephrase it. A
+Deterministic code decides and computes every amount. GigaChat may only
+rephrase the first sentence. Code supplies the next step unchanged. A
 rephrasing is accepted only if it passes `check_sentence`: one sentence, the
 same numbers, no new numbers and no jargon. Otherwise the factual template is
 shown and the interface marks it as the template mode.
@@ -32,24 +32,35 @@ MONTHS = (
 JARGON = (
     "скоринг", "андеррайт", "bnpl", "дефолт", "аннуитет", "амортиз",
     "кредитн", "рейтинг", "dti", "пдн", "нейросет", "модель",
+    "q75", "q 75", "квантил", "перцентил", "резерв",
 )
 GIGACHAT_URL = "https://gigachat.devices.sberbank.ru/api/v1"
 NUMBER = re.compile(r"\d(?:[\d\s  ]*\d)?(?:,\d+)?")
 DATE = re.compile(r"\b\d{1,2}\s+(?:" + "|".join(MONTHS) + r")\b", re.IGNORECASE)
-REJECTION_SYSTEM = (
-    "Объясни клиенту Partly отказ в оплате частями одним коротким предложением "
-    "на «вы». Пиши просто и доброжелательно. Сохрани причину, порядок чисел, "
-    "даты, знак ₽ и пометку о прогнозе. Не считай, не добавляй фактов, советов или обещаний. "
-    "Верни только предложение."
+DECISION_SYSTEM = (
+    "Вы помощник Partly. Перефразируйте только причину решения одним простым "
+    "предложением на «вы». Деньги в кошельке доступны сейчас. После первого взноса "
+    "остается заплатить за покупку, и с лимитом сравнивают именно эту сумму. "
+    "Сохраните смысл, порядок сумм, ₽, даты и указание на прогноз. "
+    "Без расчётов, терминов, новых причин, советов или обещаний. Верните только текст."
 )
-REJECTION_EXAMPLES = {
+REMINDER_SYSTEM = (
+    "Перепишите напоминание Partly одним простым предложением на «вы». "
+    "Сохраните товар, дату, суммы по порядку, ₽ и действие клиента. "
+    "Не путайте будущее списание с просрочкой. Не добавляйте советов или обещаний."
+)
+EXAMPLES = {
+    "approved": (
+        "В кошельке 5 000 ₽, этого хватает на первый взнос 1 500 ₽.",
+        "У вас в кошельке 5 000 ₽, этого достаточно на первый взнос 1 500 ₽.",
+    ),
     "limit": (
-        "Остаток после первого платежа 30 000 ₽ больше вашего доступного лимита 25 000 ₽.",
-        "Вы не можете оформить покупку частями, потому что после первого платежа останется 30 000 ₽, а ваш лимит составляет 25 000 ₽.",
+        "После первого взноса за покупку нужно заплатить ещё 30 000 ₽, это больше доступного лимита 25 000 ₽.",
+        "После первого взноса за покупку нужно доплатить 30 000 ₽, а это больше вашего лимита 25 000 ₽.",
     ),
     "balance": (
-        "Для первого платежа нужно 2 000 ₽, а на балансе сейчас 800 ₽.",
-        "Для оформления покупки частями вам не хватает денег на первый платёж — нужно 2 000 ₽, а на балансе 800 ₽.",
+        "Для первого взноса нужно 2 000 ₽, а в кошельке сейчас 800 ₽.",
+        "На первый взнос нужно 2 000 ₽, а в вашем кошельке только 800 ₽.",
     ),
     "overdue": (
         "Лимит 0 ₽ из-за просроченного платежа на 1 500 ₽ со сроком оплаты 12 декабря.",
@@ -60,58 +71,38 @@ REJECTION_EXAMPLES = {
         "Для расчёта вашего лимита недостаточно данных, потому что платежи по долгам ещё не подтверждены.",
     ),
     "budget_deficit": (
-        "По прогнозу, к 18 декабря на обязательные расходы и резерв не хватит 750 ₽.",
-        "По прогнозу, к 18 декабря вам не хватит 750 ₽ на обязательные расходы и резерв.",
+        "По прогнозу, к 18 декабря на обязательные расходы не хватит 750 ₽.",
+        "По прогнозу, к 18 декабря вам не хватит 750 ₽ на обязательные расходы.",
     ),
     "schedule": (
         "По прогнозу, к 7 января на взносы нужно 8 000,01 ₽, доступно 8 000 ₽, не хватит 0,01 ₽.",
-        "По прогнозу, к 7 января на взносы потребуется 8 000,01 ₽, а у вас будет 8 000 ₽, поэтому не хватит 0,01 ₽.",
+        "По прогнозу, к 7 января на взносы потребуется 8 000,01 ₽, а доступно будет 8 000 ₽, поэтому не хватит 0,01 ₽.",
     ),
-}
-SYSTEM = (
-    "Ты помогаешь сервису оплаты частями Partly разговаривать с "
-    "клиентом. Перепиши текст одним коротким предложением простыми словами, "
-    "по-дружески и на «вы». Сохрани смысл и все числа ровно так, как они "
-    "написаны, суммы — со знаком ₽. Сохрани, кто что делает: сервис "
-    "списывает деньги, а клиента просят пополнить кошелёк или оставить сумму "
-    "на балансе. Говори «баланс» и «кошелёк», а не «счёт». Не добавляй других "
-    "чисел, советов, извинений и терминов. Ответь только этим предложением."
-)
-# Keep the existing few-shot prompt for approvals and reminders.
-EXAMPLES = (
-    (
-        "Покупка одобрена: первый платёж 1 500 ₽ есть на балансе, а остаток 4 500 ₽ укладывается в лимит 20 000 ₽.",
-        "Покупка одобрена: первый платёж 1 500 ₽ спишем с баланса сразу, а остаток 4 500 ₽ спокойно помещается в ваш лимит 20 000 ₽.",
+    "upcoming": (
+        "20 января спишем 1 250 ₽ за Click M2, оставьте эту сумму на балансе.",
+        "20 января спишем 1 250 ₽ за Click M2, пожалуйста, оставьте эту сумму на балансе.",
     ),
-    (
-        "Остаток после первого платежа 30 000 ₽ больше вашего доступного лимита 25 000 ₽.",
-        "После первого платежа останется 30 000 ₽, а это больше вашего лимита 25 000 ₽, поэтому частями эту покупку не оформить.",
-    ),
-    (
-        "Для первого платежа нужно 2 000 ₽, а на балансе сейчас 800 ₽.",
-        "Чтобы внести первый платёж 2 000 ₽, пополните баланс: сейчас на нём только 800 ₽.",
-    ),
-    (
-        "Лимит 0 ₽, пока есть просроченный платёж.",
-        "Пока есть просроченный платёж, ваш лимит составляет 0 ₽.",
-    ),
-    (
+    "low_balance": (
         "20 января спишем 1 250 ₽ за Click M2, а на балансе сейчас 300 ₽, пополните кошелёк заранее.",
         "20 января спишем 1 250 ₽ за Click M2, а на балансе пока 300 ₽, поэтому пополните кошелёк заранее.",
     ),
-)
-# Words a rephrasing must keep so that the meaning cannot flip.
+    "overdue_notice": (
+        "Платёж 1 250 ₽ за Click M2 просрочен с 20 января, погасите его в разделе «Платежи».",
+        "Платёж 1 250 ₽ за Click M2 просрочен с 20 января, пожалуйста, погасите его в разделе «Платежи».",
+    ),
+}
+REMINDERS = {"upcoming", "low_balance", "overdue_notice"}
 KEEP = {
-    "approved": (r"одобр", r"перв", r"оста[тнв]", r"лимит"),
-    "limit": (r"оста[тнв]", r"перв", r"лимит"),
-    "balance": (r"перв", r"баланс"),
-    "overdue": (r"просроч", r"лимит"),
-    "insufficient_data": (r"нет|недостат", r"данн|сведен"),
-    "budget_deficit": (r"не хват", r"обязательн|долг|резерв"),
-    "schedule": (r"график|взнос", r"не хват"),
-    "upcoming": (r"спи[сш]|сним", r"баланс", r"оставьте|убедитесь|проверьте|проследите|держите"),
-    "low_balance": (r"спи[сш]", r"пополн"),
-    "overdue_notice": (r"просроч", r"пополн", r"«Платежи»"),
+    "approved": (r"кошельке.*₽.*(?:хватает|достаточно).*перв\w+ взнос.*₽",),
+    "limit": (r"после перв\w+ (?:взнос|платеж).*покупк.*платить.*₽.*(?:больше|превышает).*лимит.*₽",),
+    "balance": (r"перв\w+ (?:взнос|плат[её]ж).*₽.*кошельке.*₽",),
+    "overdue": (r"лимит.*0\s*₽", r"просроч"),
+    "insufficient_data": (r"нет|недостат", r"данн|сведен", r"лимит"),
+    "budget_deficit": (r"не хват", r"обязательн|долг|запас"),
+    "schedule": (r"взнос.*₽.*доступно.*₽.*не хват.*₽",),
+    "upcoming": (r"спишем|снимем", r"баланс", r"оставьте|убедитесь|проверьте|проследите|держите"),
+    "low_balance": (r"спишем|снимем", r"баланс", r"пополните"),
+    "overdue_notice": (r"просроч", r"погасите", r"«Платежи»"),
 }
 
 
@@ -146,7 +137,7 @@ def check_sentence(
         return "length"
     if re.search(r"[.!?…]", text[:-1]) or text[-1] not in ".!":
         return "not_one_sentence"
-    lowered = text.casefold()
+    lowered = " ".join(text.casefold().split())
     if any(word in lowered for word in JARGON):
         return "jargon"
     actual, expected = numbers(text), numbers(reference)
@@ -156,23 +147,33 @@ def check_sentence(
         return "currency"
     if not all(re.search(stem, text, re.IGNORECASE) for stem in keep):
         return "meaning"
-    if reason in REJECTION_EXAMPLES:
-        original = reference.casefold()
-        if actual != expected or DATE.findall(lowered) != DATE.findall(original):
+    original = " ".join(reference.casefold().split())
+    if actual != expected or DATE.findall(lowered) != DATE.findall(original):
+        return "meaning"
+    if reason is None:
+        return None
+    # Do not let a rewrite introduce another cause or change a required action.
+    for stem in (
+        "прогноз", "запас", "расход", "долг", "не подтвержд", "ежемесячн",
+        "просроч", "лимит", "кошел", "баланс", "пополн", "зарплат", "доход",
+    ):
+        if (stem in original) != (stem in lowered):
             return "meaning"
-        # A model can swap the labels while keeping both numbers in order.
-        if reason == "balance" and lowered.find("баланс") < lowered.find("перв"):
+    if re.search(r"гарант|одобр|отказ|не (?:больше|превыш|погас|пополн|спиш|сним|просроч)|уже спис", lowered):
+        return "meaning"
+    if reason in REMINDERS:
+        if reason == "overdue_notice" and "спиш" in lowered:
             return "meaning"
-        if reason == "limit" and lowered.find("лимит") < lowered.find("перв"):
-            return "meaning"
-        if re.search(r"одобр|\bможно оформить\b|(?<!не )\bхват(ает|ит)\b", lowered):
-            return "meaning"
-        # A refusal must keep the specific missing data and forecast qualifiers.
-        for stem in ("прогноз", "резерв", "расход", "долг", "не подтвержд", "ежемесячн"):
-            if (stem in original) != (stem in lowered):
-                return "meaning"
-        if reason == "overdue" and "первый" in original and "перв" not in lowered:
-            return "meaning"
+    elif re.search(r"спис|спиш|оформ|получите|выберите|погасите|внесите|на сч[её]т", lowered):
+        return "meaning"
+    if reason == "approved" and re.search(r"не хват|недостат|не достат", lowered):
+        return "meaning"
+    if reason == "limit" and re.search(r"останется|осталось|меньше|ниже|не нужно|не надо", lowered):
+        return "meaning"
+    if reason == "balance" and re.search(r"(?<!не )\b(?:хватает|хватит|достаточно)\b", lowered):
+        return "meaning"
+    if reason == "overdue" and "первый" in original and "перв" not in lowered:
+        return "meaning"
     return None
 
 
@@ -205,63 +206,112 @@ def deficit_sentence(projection: Forecast) -> str:
         costs.append("обязательные расходы")
     if day.debts:
         costs.append("платежи по долгам")
-    if day.reserve:
-        costs.append("резерв")
-    purpose = costs[0] if len(costs) == 1 else f"{', '.join(costs[:-1])} и {costs[-1]}"
-    return f"По прогнозу, к {when} на {purpose} не хватит {rub(-day.cash)}."
+    shortage = f"По прогнозу, к {when} не хватит {rub(-day.cash)}"
+    if not costs:
+        return f"{shortage}, чтобы сохранить запас на непредвиденные траты."
+    extra = " с учётом запаса на непредвиденные траты" if day.reserve else ""
+    return f"{shortage} на {' и '.join(costs)}{extra}."
 
 
-def decision_sentence(
+def income_note(profile: Profile, projection: Forecast) -> str:
+    """Explain exclusions only for relevant plans known at the time of the quote."""
+    pending = [
+        event for event in profile.events
+        if event.kind in ("income", "additional") and event.amount > 0
+        and event.known_on <= profile.as_of < event.day
+        and event.day.isoformat() <= projection.days[-1].day
+        and (event.settled_on is None or event.settled_on > profile.as_of)
+    ]
+    if not pending:
+        return ""
+    if projection.history_mode == "group":
+        example = ", включая зарплату," if any(e.kind == "income" for e in pending) else ""
+        return f" Без полной истории операций доходы{example} учтём только после зачисления."
+    if any(not event.confirmed for event in pending):
+        return " Неподтверждённые доходы не учитываем, пока они только в планах."
+    return ""
+
+
+def decision_parts(
     profile: Profile,
     price: int,
     decision: Decision,
     past_due: tuple[tuple[date, int], ...] = (),
-) -> str:
+) -> tuple[str, str]:
+    """Return a single rephraseable cause and separate, fixed guidance."""
     first = decision.amounts[0]
     rest = price - first
     if decision.reason == "overdue":
         if not past_due:
-            return "Лимит 0 ₽, пока есть просроченный платёж."
-        total = rub(sum(amount for _, amount in past_due))
+            return (
+                "Лимит 0 ₽, пока есть просроченный платёж.",
+                "Погасите просрочку в разделе «Платежи»."
+            )
+        amount = sum(value for _, value in past_due)
         earliest = human_day(min(due for due, _ in past_due))
         if len(past_due) == 1:
-            return f"Лимит 0 ₽ из-за просроченного платежа на {total} со сроком оплаты {earliest}."
-        return (
-            f"Лимит 0 ₽ из-за просроченных платежей (всего {len(past_due)}) на общую сумму {total}, "
-            f"первый из них нужно было внести {earliest}."
-        )
-    if decision.reason == "insufficient_data":
-        return missing_data_sentence(profile)
-    if decision.reason == "budget_deficit":
-        return deficit_sentence(decision.forecast)
-    if decision.reason == "schedule":
-        # Cash can fall below the cumulative payments even between two due dates.
-        for day in decision.forecast.days:
-            needed = sum(
-                amount for due, amount in zip(decision.dates, decision.amounts, strict=True)
-                if due <= day.day
+            cause = f"Лимит 0 ₽ из-за просроченного платежа на {rub(amount)} со сроком оплаты {earliest}."
+        else:
+            cause = (
+                f"Лимит 0 ₽ из-за просроченных платежей (всего {len(past_due)}) "
+                f"на общую сумму {rub(amount)}, первый из них нужно было внести {earliest}."
             )
-            if needed > day.cash:
-                when = human_day(date.fromisoformat(day.day))
-                return (
-                    f"По прогнозу, к {when} на взносы нужно {rub(needed)}, "
-                    f"доступно {rub(day.cash)}, не хватит {rub(needed - day.cash)}."
-                )
-        return "По этому графику средств не хватит на один из взносов к сроку оплаты."
-    if decision.reason == "limit":
-        return (
-            f"Остаток после первого платежа {rub(rest)} больше вашего "
-            f"доступного лимита {rub(decision.limit)}."
-        )
+        action = "Погасите просрочку в разделе «Платежи»."
+        if amount > profile.balance:
+            action = f"Пополните кошелёк на {rub(amount - profile.balance)} и погасите просрочку в разделе «Платежи»."
+        return cause, action
+    if decision.reason == "insufficient_data":
+        return missing_data_sentence(profile), "Проверьте и уточните данные в разделе «Partly Финансы»."
     if decision.reason == "balance":
         return (
-            f"Для первого платежа нужно {rub(first)}, а на балансе сейчас "
-            f"{rub(profile.balance)}."
+            f"Для первого взноса нужно {rub(first)}, а в кошельке сейчас {rub(profile.balance)}.",
+            f"Пополните кошелёк на {rub(first - profile.balance)} и повторите проверку."
         )
-    return (
-        f"Покупка одобрена: первый платёж {rub(first)} есть на балансе, а "
-        f"остаток {rub(rest)} укладывается в лимит {rub(decision.limit)}."
-    )
+    if decision.approved:
+        return (
+            f"В кошельке {rub(profile.balance)}, этого хватает на первый взнос {rub(first)}.",
+            f"Следующие три платежа в сумме составят {rub(rest)} и укладываются в лимит {rub(decision.limit)}. "
+            "Первый взнос спишем, когда вы подтвердите покупку."
+        )
+
+    note = income_note(profile, decision.forecast)
+    if decision.reason == "budget_deficit":
+        return (
+            deficit_sentence(decision.forecast),
+            f"{note} Проверьте платежи в календаре и отложите покупку до пополнения кошелька.".strip(),
+        )
+    if decision.reason == "limit":
+        action = (
+            "Уменьшите сумму заказа и повторите проверку."
+            if decision.limit else "Дождитесь пополнения кошелька и повторите проверку."
+        )
+        return (
+            f"После первого взноса за покупку нужно заплатить ещё {rub(rest)}, "
+            f"это больше доступного лимита {rub(decision.limit)}.",
+            f"В кошельке сейчас {rub(profile.balance)}.{note} {action}",
+        )
+    # Cash can fall below the cumulative payments even between two due dates.
+    for day in decision.forecast.days:
+        needed = sum(
+            amount for due, amount in zip(decision.dates, decision.amounts, strict=True)
+            if due <= day.day
+        )
+        if needed > day.cash:
+            when = human_day(date.fromisoformat(day.day))
+            return (
+                f"По прогнозу, к {when} на взносы по этой покупке нужно {rub(needed)}, "
+                f"доступно {rub(day.cash)}, не хватит {rub(needed - day.cash)}.",
+                f"{note} Выберите покупку дешевле или перенесите её на более позднюю дату.".strip(),
+            )
+    return "По этому графику не хватит денег на взносы.", "Выберите покупку дешевле."
+
+
+def decision_sentence(
+    profile: Profile, price: int, decision: Decision,
+    past_due: tuple[tuple[date, int], ...] = (),
+) -> str:
+    """The same explanation for checkout, without calling the language model."""
+    return " ".join(decision_parts(profile, price, decision, past_due))
 
 
 def limit_sentence(projection: Forecast) -> str:
@@ -271,22 +321,31 @@ def limit_sentence(projection: Forecast) -> str:
         return "Недостаточно данных о средствах и обязательных платежах для расчёта лимита."
     if projection.reason == "budget_deficit":
         return "Лимит 0 ₽, потому что по прогнозу денег не хватит даже без новой покупки."
-    limiting = next(
-        day for day in projection.days if day.day == projection.limiting_date
-    )
-    reserve = "личным" if projection.history_mode == "personal" else "групповым"
+    day = next(day for day in projection.days if day.day == projection.limiting_date)
+    factors = ["деньги в кошельке"]
+    if day.savings:
+        factors.append("накопления")
+    if day.income or day.additional:
+        factors.append("поступления")
+    if day.expenses or projection.reserved_expenses:
+        factors.append("обязательные расходы")
+    if day.debts:
+        factors.append("платежи по долгам")
+    if day.reserve:
+        factors.append("запас на непредвиденные траты")
+    items = factors[0] if len(factors) == 1 else f"{', '.join(factors[:-1])} и {factors[-1]}"
     return (
-        f"Лимит {rub(projection.limit)} учитывает прогноз на 21 день, "
-        f"а самый тесный бюджет с {reserve} резервом {rub(limiting.reserve)} "
-        f"приходится на {human_day(date.fromisoformat(limiting.day))}."
+        f"Лимит {rub(projection.limit)} — максимальная сумма платежей после первого взноса. "
+        f"В прогнозе на 21 день учли {items}."
     )
 
 
 def reminder_sentence(kind: str, amount: int, due: date, product: str, balance: int) -> str:
     if kind == "overdue":
+        top_up = "пополните кошелёк и " if balance < amount else ""
         return (
             f"Платёж {rub(amount)} за {product} просрочен с {human_day(due)}, "
-            "пополните кошелёк и погасите его в разделе «Платежи», чтобы лимит пересчитался."
+            f"{top_up}погасите его в разделе «Платежи»."
         )
     if kind == "low_balance":
         return (
@@ -299,15 +358,13 @@ def reminder_sentence(kind: str, amount: int, due: date, product: str, balance: 
     )
 
 
-def rephrase(
-    reference: str, keep: tuple[str, ...] = (), *, reason: str | None = None
-) -> dict:
+def rephrase(reference: str, reason: str, *, product: str | None = None) -> dict:
     """Ask GigaChat to rephrase a factual sentence; keep it only if it passes."""
     credentials = getenv("GIGACHAT_CREDENTIALS")
     if not credentials:
         return {"text": reference, "mode": "template", "fallback": "disabled"}
-    example = REJECTION_EXAMPLES.get(reason)
-    examples = (example,) if example else EXAMPLES
+    example, reply = EXAMPLES[reason]
+    system = REMINDER_SYSTEM if reason in REMINDERS else DECISION_SYSTEM
     try:
         with GigaChat(
             credentials=credentials,
@@ -321,16 +378,13 @@ def rephrase(
             response = chat.chat(
                 {
                     "messages": [
-                        {"role": "system", "content": REJECTION_SYSTEM if example else SYSTEM},
-                        *(
-                            {"role": role, "content": text}
-                            for pair in examples
-                            for role, text in zip(("user", "assistant"), pair)
-                        ),
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": example},
+                        {"role": "assistant", "content": reply},
                         {"role": "user", "content": reference},
                     ],
-                    "temperature": 0.1 if example else 0.2,
-                    "max_tokens": 80 if example else 120,
+                    "temperature": 0.1,
+                    "max_tokens": 80,
                 }
             )
         answer = (
@@ -341,7 +395,9 @@ def rephrase(
     except (GigaChatException, HTTPError, OSError, ValidationError, ValueError) as error:
         logger.warning("GigaChat fallback (%s)", type(error).__name__)
         return {"text": reference, "mode": "template", "fallback": "error"}
-    problem = check_sentence(answer, reference, keep, reason=reason)
+    problem = check_sentence(answer, reference, KEEP[reason], reason=reason)
+    if not problem and product and product not in answer:
+        problem = "meaning"
     if problem:
         logger.info("GigaChat answer rejected: %s", problem)
         return {"text": reference, "mode": "template", "fallback": problem}
@@ -354,6 +410,8 @@ class AgentState(TypedDict, total=False):
     price: int
     decision: dict
     reference: str
+    cause: str
+    guidance: str
     keep: tuple[str, ...]
     limit_text: str
     kind: str
@@ -370,19 +428,24 @@ class AgentState(TypedDict, total=False):
 
 def evaluate(state: AgentState):
     decision = assess(state["profile"], state["price"])
+    cause, guidance = decision_parts(
+        state["profile"], state["price"], decision, state.get("past_due", ())
+    )
     return {
         "decision": asdict(decision),
         "reason": decision.reason,
-        "reference": decision_sentence(
-            state["profile"], state["price"], decision, state.get("past_due", ())
-        ),
+        "cause": cause,
+        "guidance": guidance,
+        "reference": f"{cause} {guidance}",
         "keep": KEEP[decision.reason],
         "limit_text": limit_sentence(decision.forecast),
     }
 
 
 def explain(state: AgentState):
-    return rephrase(state["reference"], state["keep"], reason=state["reason"])
+    result = rephrase(state["cause"], state["reason"])
+    result["text"] += " " + state["guidance"]
+    return result
 
 
 def classify_reminder(state: AgentState):
@@ -399,7 +462,8 @@ def classify_reminder(state: AgentState):
 
 
 def phrase_reminder(state: AgentState):
-    return rephrase(state["reference"], state["keep"])
+    key = "overdue_notice" if state["overdue"] else state["reason"]
+    return rephrase(state["reference"], key, product=state["product"])
 
 
 UNDERWRITER = (

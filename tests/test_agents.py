@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -6,7 +7,7 @@ import pytest
 from httpx import ConnectError
 
 from partly import agents
-from partly.risk import CashEvent, Profile, forecast
+from partly.risk import CashEvent, HistoryDay, Profile, forecast
 
 DAY = date(2026, 12, 1)
 
@@ -49,12 +50,80 @@ def test_template_explains_decision_and_limit_with_exact_numbers(monkeypatch):
     assert quote["decision"]["approved"]
     assert quote["mode"] == "template" and quote["fallback"] == "disabled"
     assert plain(quote["text"]) == (
-        "Покупка одобрена: первый платёж 3 247,50 ₽ есть на балансе, "
-        "а остаток 9 742,50 ₽ укладывается в лимит 15 000 ₽."
+        "В кошельке 20 040,44 ₽, этого хватает на первый взнос 3 247,50 ₽. "
+        "Следующие три платежа в сумме составят 9 742,50 ₽ и укладываются в лимит 15 000 ₽. "
+        "Первый взнос спишем, когда вы подтвердите покупку."
     )
-    assert plain(quote["limit_text"]) == (
-        "Лимит 15 000 ₽ учитывает прогноз на 21 день, а самый тесный бюджет с групповым резервом 40,44 ₽ приходится на 22 декабря."
+    assert "21 день" in quote["limit_text"]
+    assert "группов" not in quote["limit_text"]
+
+
+def test_limit_separates_wallet_remaining_payments_and_limit(monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    quote = agents.UNDERWRITER.invoke({"profile": snapshot(2_004_044), "price": 7_499_000})
+    assert plain(quote["text"]) == (
+        "После первого взноса за покупку нужно заплатить ещё 56 242,50 ₽, "
+        "это больше доступного лимита 15 000 ₽. В кошельке сейчас 20 040,44 ₽. "
+        "Уменьшите сумму заказа и повторите проверку."
     )
+
+
+def test_future_income_note_uses_actual_forecast_mode_and_known_events(monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    tomorrow = DAY + timedelta(days=1)
+    income = CashEvent("private", "income", tomorrow, 10_000, DAY)
+    profile = snapshot(2_004_044)
+
+    def explanation(p):
+        quote = agents.UNDERWRITER.invoke({"profile": p, "price": 7_499_000})
+        assert quote["reason"] == "limit"
+        return quote["text"]
+
+    group = replace(profile, events=(income,))
+    assert "зарплат" in explanation(group) and "истории" in explanation(group).lower()
+    assert "после зачисления" in explanation(group)
+    assert len(explanation(group)) <= 270
+    bonus = replace(group, events=(replace(income, kind="additional"),))
+    assert "зарплат" not in explanation(bonus)
+    assert "private" not in explanation(group)
+    for event in (
+        replace(income, known_on=tomorrow), replace(income, settled_on=DAY),
+        replace(income, day=DAY), replace(income, day=DAY + timedelta(days=22)),
+        replace(income, amount=0),
+    ):
+        assert "зарплат" not in explanation(replace(profile, events=(event,)))
+    rows = tuple(
+        HistoryDay(DAY - timedelta(days=i), DAY - timedelta(days=90), 0, 0, 0, 0)
+        for i in range(1, 61)
+    )
+    personal = replace(group, history=rows, calendar_confirmed=True)
+    assert forecast(personal).history_mode == "personal"
+    assert "зарплат" not in explanation(personal)
+    planned = replace(personal, events=(replace(income, confirmed=False),))
+    assert "неподтвержд" in explanation(planned).lower()
+    assert "истории" not in explanation(planned).lower()
+
+
+def test_zero_limit_does_not_suggest_a_cheaper_item(monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    quote = agents.UNDERWRITER.invoke({"profile": snapshot(4_044), "price": 10_000})
+    assert quote["reason"] == "limit" and quote["decision"]["limit"] == 0
+    assert "дешевле" not in quote["text"] and "повторите проверку" in quote["text"]
+
+
+def test_reminder_preserves_product_date_and_who_pays(monkeypatch):
+    fake_gigachat(monkeypatch, [
+        "1 декабря спишем 500 ₽ за другой товар, оставьте эту сумму на балансе.",
+        "1 января спишем 500 ₽ за наушники, оставьте эту сумму на балансе.",
+        "1 декабря спишите 500 ₽ за наушники, оставьте эту сумму на балансе.",
+    ])
+    for _ in range(3):
+        notice = agents.REMINDER.invoke({
+            "overdue": False, "amount": 50_000, "balance": 100_000,
+            "due": DAY, "product": "наушники",
+        })
+        assert notice["mode"] == "template"
+        assert notice["text"] == notice["reference"]
 
 
 def test_limit_sentence_explains_large_limits_and_overdue():
@@ -69,23 +138,26 @@ def test_limit_sentence_explains_large_limits_and_overdue():
 
 def test_gigachat_rephrasing_is_shown_only_when_it_keeps_the_facts(monkeypatch):
     profile = snapshot(123_456, savings=880_588)
-    good = "Чтобы внести первый платёж 2 500 ₽, пополните баланс: сейчас на нём 1 234,56 ₽."
+    good = "На первый взнос нужно 2 500 ₽, а у вас в кошельке только 1 234,56 ₽."
     requests = fake_gigachat(monkeypatch, [good])
     quote = agents.UNDERWRITER.invoke({"profile": profile, "price": 1_000_000})
     assert quote["decision"]["reason"] == "balance"
     assert quote["decision"]["limit"] == 750_000
     assert not quote["decision"]["approved"]
     assert quote["mode"] == "gigachat" and quote["fallback"] is None
-    assert quote["text"] == good
+    assert plain(quote["text"]) == good + " Пополните кошелёк на 1 265,44 ₽ и повторите проверку."
     # The model only sees the factual sentence, never the decision rules.
     assert plain(requests[0]["messages"][-1]["content"]) == (
-        "Для первого платежа нужно 2 500 ₽, а на балансе сейчас 1 234,56 ₽."
+        "Для первого взноса нужно 2 500 ₽, а в кошельке сейчас 1 234,56 ₽."
     )
 
 
 def test_rejected_rephrasings_fall_back_to_the_template(monkeypatch):
     profile = snapshot(123_456, savings=880_588)
-    reference = "Для первого платежа нужно 2 500 ₽, а на балансе сейчас 1 234,56 ₽."
+    reference = (
+        "Для первого взноса нужно 2 500 ₽, а в кошельке сейчас 1 234,56 ₽. "
+        "Пополните кошелёк на 1 265,44 ₽ и повторите проверку."
+    )
     cases = {
         "numbers": "Нужно 3 000 ₽ на первый платёж, а у вас 1 234,56 ₽.",
         "not_one_sentence": "Не хватает денег. Нужно 2 500 ₽, на балансе 1 234,56 ₽.",
@@ -98,7 +170,7 @@ def test_rejected_rephrasings_fall_back_to_the_template(monkeypatch):
         fake_gigachat(monkeypatch, [answer])
         quote = agents.UNDERWRITER.invoke({"profile": profile, "price": 1_000_000})
         assert (quote["mode"], quote["fallback"]) == ("template", problem)
-        assert quote["text"] == reference
+        assert plain(quote["text"]) == reference
 
 
 def test_reminders_name_the_amount_date_and_product(monkeypatch):
@@ -133,10 +205,10 @@ def test_reminders_name_the_amount_date_and_product(monkeypatch):
     assert agents.check_sentence(flipped, ok["reference"], ok["keep"]) == "meaning"
 
 
-def test_few_shot_examples_pass_their_own_checks():
-    keys = ("approved", "limit", "balance", "overdue", "low_balance")
-    for (reference, answer), key in zip(agents.EXAMPLES, keys):
-        assert agents.check_sentence(answer, reference, agents.KEEP[key]) is None
+def test_one_shot_examples_pass_their_own_checks():
+    assert agents.EXAMPLES.keys() == agents.KEEP.keys()
+    for key, (reference, answer) in agents.EXAMPLES.items():
+        assert agents.check_sentence(answer, reference, agents.KEEP[key], reason=key) is None
 
 
 @pytest.mark.parametrize(
@@ -144,11 +216,11 @@ def test_few_shot_examples_pass_their_own_checks():
     [
         (
             "limit", snapshot(2_004_044), 7_499_000, ["56242,50", "15000"],
-            "После первого платежа останется 56 242,50 ₽, что больше вашего лимита 15 000 ₽.",
+            "После первого взноса за покупку нужно доплатить 56 242,50 ₽, что больше вашего лимита 15 000 ₽.",
         ),
         (
             "balance", snapshot(123_456, savings=880_588), 1_000_000, ["2500", "1234,56"],
-            "На первый платёж нужно 2 500 ₽, а на балансе всего 1 234,56 ₽.",
+            "На первый взнос нужно 2 500 ₽, а в кошельке всего 1 234,56 ₽.",
         ),
         (
             "overdue", snapshot(0, overdue=True), 100_000, ["0", "1050", "30"],
@@ -188,12 +260,15 @@ def test_one_shot_refusal(monkeypatch, reason, profile, price, facts, answer):
     messages = payload["messages"]
     assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
     pair = tuple(m["content"] for m in messages[1:3])
-    assert pair == agents.REJECTION_EXAMPLES[reason]
+    assert pair == agents.EXAMPLES[reason]
     assert agents.check_sentence(pair[1], pair[0], agents.KEEP[reason], reason=reason) is None
-    assert messages[-1]["content"] == quote["reference"]
-    assert agents.numbers(quote["reference"]) == facts
+    lead, _, guidance = quote["reference"].partition(". ")
+    assert messages[-1]["content"] == lead + "."
+    assert agents.numbers(lead) == facts
     assert payload["temperature"] == 0.1 and payload["max_tokens"] == 80
-    assert (quote["mode"], quote["text"]) == ("gigachat", answer)
+    assert guidance
+    assert (quote["mode"], quote["text"]) == ("gigachat", answer + " " + guidance)
+    assert not any(term in quote["text"].lower() for term in ("q75", "группов", "скоринг"))
     if reason == "budget_deficit":
         assert quote["decision"]["forecast"]["limiting_date"] != "2026-12-03"
         assert "без новой покупки" in quote["limit_text"]
@@ -203,27 +278,30 @@ def test_deficit_names_only_costs_in_first_negative_day(monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     state = {"profile": snapshot(0), "price": 100_000}
     quote = agents.UNDERWRITER.invoke(state)
-    assert plain(quote["text"]) == "По прогнозу, к 6 декабря на резерв не хватит 1 ₽."
-    assert agents.check_sentence(quote["text"], quote["text"], quote["keep"]) is None
+    assert plain(quote["text"]).startswith("По прогнозу, к 6 декабря не хватит 1 ₽, чтобы сохранить запас на непредвиденные траты.")
 
     debt = CashEvent("due", "debt", DAY + timedelta(days=5), 10_000, DAY)
     state["profile"] = Profile(DAY, 10_000, 100_000, True, events=(debt,))
     quote = agents.UNDERWRITER.invoke(state)
-    assert "платежи по долгам и резерв" in quote["text"]
+    assert "платежи по долгам с учётом запаса на непредвиденные траты" in quote["text"]
     assert "расход" not in quote["text"]
 
 
-def test_approval_and_overdue_reminder_keep_their_original_prompt(monkeypatch):
-    requests = fake_gigachat(monkeypatch, ["", ""])
-    agents.UNDERWRITER.invoke({"profile": snapshot(2_004_044), "price": 1_299_000})
-    agents.REMINDER.invoke({
+def test_approval_and_overdue_reminder_have_specific_prompts(monkeypatch):
+    requests = fake_gigachat(monkeypatch, [
+        "У вас в кошельке 20 040,44 ₽, этого достаточно на первый взнос 3 247,50 ₽.",
+        "Платёж 1 000 ₽ за Click M2 просрочен с 1 декабря, пополните кошелёк и погасите его в разделе «Платежи».",
+    ])
+    approved = agents.UNDERWRITER.invoke({"profile": snapshot(2_004_044), "price": 1_299_000})
+    reminder = agents.REMINDER.invoke({
         "overdue": True, "amount": 100_000, "balance": 0, "due": DAY, "product": "Click M2",
     })
     assert len(requests) == 2
-    for payload in requests:
-        assert payload["messages"][0]["content"] == agents.SYSTEM
-        assert len(payload["messages"]) == 12
-        assert payload["temperature"] == 0.2 and payload["max_tokens"] == 120
+    assert approved["mode"] == reminder["mode"] == "gigachat"
+    assert "подтвердите покупку" in approved["text"]
+    for payload, key in zip(requests, ("approved", "overdue_notice"), strict=True):
+        assert len(payload["messages"]) == 4
+        assert payload["messages"][2]["content"] == agents.EXAMPLES[key][1]
 
 
 def test_schedule_can_first_fall_short_between_installments(monkeypatch):
@@ -270,13 +348,45 @@ def test_balance_refusal_rejects_swapped_labels_with_same_number_order(monkeypat
     assert quote["text"] == quote["reference"]
 
 
+@pytest.mark.parametrize("answer", [
+    "После первого взноса у вас останется 56 242,50 ₽, это больше лимита 15 000 ₽.",
+    "После первого взноса в кошельке останется 56 242,50 ₽, это больше лимита 15 000 ₽.",
+    "После первого взноса за покупку нужно заплатить 56 242,50 ₽, это не больше лимита 15 000 ₽.",
+    "После первого взноса за покупку нужно заплатить 56 242,50 ₽, это больше лимита 15 000 ₽ из-за группового резерва.",
+    "После первого взноса за покупку нужно заплатить 56 242,50 ₽, это больше лимита 15 000 ₽ из-за зарплаты.",
+    "После первого взноса за покупку нужно заплатить 56 242,50 ₽, это больше лимита 15 000 ₽, но одобрение гарантировано.",
+])
+def test_limit_rejects_confusion_and_invented_reasons(monkeypatch, answer):
+    fake_gigachat(monkeypatch, [answer])
+    quote = agents.UNDERWRITER.invoke({"profile": snapshot(2_004_044), "price": 7_499_000})
+    assert quote["mode"] == "template"
+    assert quote["text"] == quote["reference"]
+    assert "Уменьшите сумму заказа" in quote["text"]
+
+
+def test_paid_claims_and_unnecessary_top_up_are_rejected(monkeypatch):
+    fake_gigachat(monkeypatch, [
+        "В кошельке 20 040,44 ₽, этого хватает на первый взнос 3 247,50 ₽, уже списали.",
+        "Платёж 1 000 ₽ за Click M2 просрочен с 1 декабря, пополните кошелёк и погасите его в разделе «Платежи».",
+    ])
+    quote = agents.UNDERWRITER.invoke({"profile": snapshot(2_004_044), "price": 1_299_000})
+    assert quote["mode"] == "template" and "списали" not in quote["text"]
+    notice = agents.REMINDER.invoke({
+        "overdue": True, "amount": 100_000, "balance": 100_000, "due": DAY, "product": "Click M2",
+    })
+    assert notice["mode"] == "template"
+    assert "пополн" not in notice["text"].lower()
+    assert "погасите" in notice["text"].lower()
+
+
 def test_limit_refusal_must_keep_what_exceeds_the_limit(monkeypatch):
     monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
     profile = snapshot(2_004_044)
     quote = agents.UNDERWRITER.invoke({"profile": profile, "price": 7_499_000})
     # A live GigaChat answer that read the remainder as the user's balance.
     wrong = "У вас осталось 56 242,50 ₽, но это больше, чем ваш лимит в 15 000 ₽."
-    assert agents.check_sentence(wrong, quote["reference"], quote["keep"]) == "meaning"
+    cause = quote["reference"].partition(". ")[0] + "."
+    assert agents.check_sentence(wrong, cause, quote["keep"]) == "meaning"
 
 
 def test_agent_transport_failure_uses_visible_template(monkeypatch):
@@ -293,7 +403,8 @@ def test_agent_transport_failure_uses_visible_template(monkeypatch):
     )
     assert quote["decision"]["limit"] == 0
     assert (quote["mode"], quote["fallback"]) == ("template", "error")
-    assert plain(quote["text"]) == "Лимит 0 ₽, пока есть просроченный платёж."
+    assert plain(quote["text"]).startswith("Лимит 0 ₽, пока есть просроченный платёж.")
+    assert "Погасите" in quote["text"] and "«Платежи»" in quote["text"]
     reminder = agents.REMINDER.invoke(
         {
             "overdue": True,
@@ -309,14 +420,8 @@ def test_agent_transport_failure_uses_visible_template(monkeypatch):
 
 
 def test_synonyms_with_the_same_meaning_are_accepted():
-    approved = (
-        "Покупка одобрена: первый платёж 3 000 ₽ есть на балансе, а остаток "
-        "9 000 ₽ укладывается в лимит 50 000 ₽."
-    )
-    answer = (
-        "Покупка одобрена: первый платёж 3 000 ₽ уже есть на вашем балансе, а оставшаяся "
-        "сумма 9 000 ₽ вписывается в лимит 50 000 ₽."
-    )
+    approved = "В кошельке 5 000 ₽, этого хватает на первый взнос 3 000 ₽."
+    answer = "В вашем кошельке 5 000 ₽, этого достаточно на первый взнос 3 000 ₽."
     assert agents.check_sentence(answer, approved, agents.KEEP["approved"]) is None
     upcoming = agents.reminder_sentence(
         "upcoming", 312500, date(2026, 12, 18), "наушники", 900000
