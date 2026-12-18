@@ -17,6 +17,9 @@ const sections = [
   ['home', 'Маркетплейс', House], ['finance', 'Partly Финансы', Wallet], ['installments', 'Рассрочки', Layers],
   ['payments', 'Платежи', CreditCard],
 ] as const
+const deliveryLabels: Record<Order['delivery_status'], string> = {
+  placed: 'Оформлен', packing: 'Собираем', in_transit: 'В пути', ready: 'Можно забрать', received: 'Получен',
+}
 const currentPage = () => {
   const hash = window.location.hash.slice(1)
   if (!hash) window.history.replaceState(window.history.state, '', '#home')
@@ -71,6 +74,7 @@ function AccountForm({ onUser, demo }: { onUser: (user: User) => Promise<void>; 
 
 export function App() {
   const [financeTab, setFinanceTab] = useState('Обзор')
+  const [completedOrders, setCompletedOrders] = useState(false)
   const [page, setPage] = useState(currentPage)
   const [user, setUser] = useState<User | null>(null)
   const [overview, setOverview] = useState<Overview | null>(null)
@@ -129,6 +133,7 @@ export function App() {
     setMessage('')
     setPage(nextPage)
     setFinanceTab('Обзор')
+    setCompletedOrders(false)
     if (nextPage === 'home') { setCategory(''); setSearch('') }
     setCategoriesOpen(false)
     window.scrollTo(0, 0)
@@ -270,6 +275,17 @@ export function App() {
       setMessage('Платёж оплачен')
       await refresh()
     })
+  }
+
+  function receiveButton(order?: Order) {
+    if (order?.delivery_status !== 'ready') return null
+    return <button className="button primary small receive-order" disabled={pending}
+      onClick={() => void run(async () => {
+        await api('/orders/' + order.id + '/receive', 'POST')
+        await refresh()
+        setCompletedOrders(true)
+        setMessage('Получение заказа №' + order.id + ' подтверждено')
+      })}>Подтвердить получение</button>
   }
 
   function repay(order: Order) {
@@ -539,13 +555,24 @@ export function App() {
           </> : emptyState(Layers, 'Рассрочек пока нет. Выберите товар и оплатите его частями.', { label: 'Начать покупки', onClick: () => resetCatalog() })
         })()}
 
-        {overview && page === 'orders' && (overview.orders.length ? <div className="card">{overview.orders.map((order) => {
+        {overview && page === 'orders' && (overview.orders.length ? <div className="card">
+          <div className="tabs order-tabs" role="group" aria-label="Состояние заказов">
+            {[false, true].map(done => <button key={String(done)} aria-pressed={completedOrders === done}
+              onClick={() => setCompletedOrders(done)}>{done ? 'Завершённые' : 'Активные'} · {overview.orders.filter(o => o.completed === done).length}</button>)}
+          </div>
+          {!overview.orders.some(o => o.completed === completedOrders) &&
+            <p className="muted">{completedOrders ? 'Полученные заказы появятся здесь.' : 'Активных заказов нет.'}</p>}
+          {overview.orders.filter(o => o.completed === completedOrders).map((order) => {
           const first = productById(order.items[0]?.id)
           return <div className="order-row" key={order.id}>
             {first && <ProductImage product={first} className="thumb large" />}
-            <div><strong>{orderTitle(order)}</strong><small className="muted">{day(order.day)}</small></div>
+            <div><strong>{orderTitle(order)}</strong><small>Заказ №{order.id} от {day(order.day)}</small>
+              <small><b>{deliveryLabels[order.delivery_status]}</b>
+                {order.received_on ? ' · ' + day(order.received_on) : order.delivery_status !== 'ready' && ' · Привезём ' + day(order.ready_on)}</small>
+            </div>
             <span className={`tag ${order.method}`}>{order.method === 'bnpl' ? 'Частями' : 'Сразу'}</span>
             <strong className="order-sum">{money(order.total)}</strong>
+            {receiveButton(order)}
           </div>
         })}</div> : emptyState(Package, 'Покупок пока нет.', { label: 'Начать покупки', onClick: () => resetCatalog() }))}
 
@@ -603,8 +630,10 @@ export function App() {
 
         {overview && page === 'notices' && (overview.notices.length ? <div className="card">
           {overview.notices.map((notice) => <div className={`notice ${notice.read || notice.id <= readThrough ? '' : 'unread'}`} key={notice.id}>
-            <span className="notice-icon"><Bot size={19} /></span>
-            <div><p>{notice.text}</p><small className="muted">{day(notice.day)}<span className={`source ${notice.mode}`}>{mode(notice.mode)}</span></small></div>
+            <span className="notice-icon">{notice.kind === 'delivery_ready' ? <Package size={19} /> : <Bot size={19} />}</span>
+            <div><p>{notice.text}</p><small className="muted">{day(notice.day)}<span className={`source ${notice.mode}`}>{notice.kind === 'delivery_ready' ? 'Partly' : mode(notice.mode)}</span></small>
+              {notice.kind === 'delivery_ready' && receiveButton(overview.orders.find(o => o.id === notice.order_id))}
+            </div>
           </div>)}
         </div> : emptyState(Bell, 'Напоминания о платежах появятся здесь.')) }
 

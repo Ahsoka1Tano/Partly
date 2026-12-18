@@ -411,6 +411,11 @@ summary { cursor: pointer; font-weight: 560; }
 .tabs button { border: 0; border-radius: var(--r-sm); padding: 0 16px; height: 40px; font-size: 14px; font-weight: 550; background: transparent; color: var(--moss); }
 .tabs button:hover { background: var(--mint-soft); }
 .tabs button[aria-pressed=true] { background: var(--ink); color: white; }
+.order-tabs { margin-bottom: 16px; }
+.order-row .receive-order { grid-column: 2 / -1; justify-self: start; }
+.order-row > div { overflow-wrap: anywhere; }
+.notice .receive-order { margin-top: 12px; }
+.receive-order { max-width: 100%; white-space: normal; }
 /* Finance overview */
 .page-finance .page-heading { margin-bottom: 12px; }
 .analytics > .tabs { gap: 24px; flex-wrap: nowrap; border-bottom: 1px solid var(--line-strong); }

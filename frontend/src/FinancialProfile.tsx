@@ -11,10 +11,12 @@ const expenseHints = {
   recorded: 'Сумма спишется с виртуального кошелька и появится в истории.',
 }
 
+type Due = { event_id: number; day: string; amount: number; confirmed: boolean }
 type FinancialProfile = {
   today: string; income: number | null; monthly_expenses: number | null
   obligations_complete: boolean; events: Event[]
-  pending_obligations: { event_id: number; kind: 'expense' | 'debt'; day: string; amount: number; confirmed: boolean }[]
+  pending_obligations: (Due & { kind: 'expense' | 'debt' })[]
+  pending_optional_expenses: (Due & { label: string; category: string | null })[]
 }
 
 function kopecks(value: FormDataEntryValue | null) {
@@ -57,6 +59,8 @@ function EventForm({ event, expenseMode, today, initialDay, save, pending, error
         value={actual ? today : date} readOnly={actual} required onChange={(e) => setDate(e.target.value)} /></label>
     </div>
     {expense ? <>
+      <label>Категория<input name="category" maxLength={80} defaultValue={event?.category ?? ''}
+        placeholder="Например, транспорт" /></label>
       <input type="hidden" name="status" value={status} />
       <fieldset className="expense-kind"><legend>Тип расхода</legend>
         <label><input type="radio" name="mandatory" value="true" checked={mandatory} onChange={() => setMandatory(true)} />Обязательный</label>
@@ -94,6 +98,7 @@ export function FinancialProfile({ overview, refreshed, tab, openTab }: {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [postEvent] = useState(() => createIdempotentPost({ keepKeyOnClientError: true }))
+  const [payDue] = useState(() => createIdempotentPost())
 
   useEffect(() => {
     let active = true
@@ -137,6 +142,7 @@ export function FinancialProfile({ overview, refreshed, tab, openTab }: {
     return save(async () => {
       const payload = {
         ...Object.fromEntries(form), amount: kopecks(form.get('amount')),
+        category: String(form.get('category') ?? '').trim() || null,
         ...(form.has('mandatory') && { mandatory: form.get('mandatory') === 'true' }),
       }
       if (editingEvent) return api(route + '/events/' + editingEvent.id, 'PUT', payload)
@@ -144,10 +150,10 @@ export function FinancialProfile({ overview, refreshed, tab, openTab }: {
     }, form.get('status') === 'recorded' ? 'Операции' : 'Календарь')
   }
 
-  function pay(obligation: FinancialProfile['pending_obligations'][number]) {
+  function pay(obligation: Due) {
     const path = `${route}/obligations/${obligation.event_id}/${obligation.day}/pay`
     if (!window.confirm(`Списать ${money(obligation.amount)} с виртуального кошелька?`)) return
-    void save(() => api(path, 'POST', undefined, crypto.randomUUID()))
+    void save(() => payDue(path))
   }
 
   const history = <History overview={overview} events={data?.events ?? []} compact={compact} showAll={() => openTab('Операции')} />
@@ -182,17 +188,22 @@ export function FinancialProfile({ overview, refreshed, tab, openTab }: {
           <button className="button ghost small" disabled={pending}>Сохранить базовый план</button>
         </form>
       </details>
-      {!!data.pending_obligations.length && <div className="pending-obligations">
-        <h3>Неоплаченные обязательства</h3>
-        <ul className="finance-events">{data.pending_obligations.map((obligation) => (
+      {([
+        ['Неоплаченные обязательства', data.pending_obligations],
+        ['Необязательные расходы', data.pending_optional_expenses],
+      ] as const).map(([title, rows]) => !!rows.length && <div key={title} className="pending-obligations">
+        <h3>{title}</h3>
+        <ul className="finance-events">{rows.map((obligation) => (
           <li key={`${obligation.event_id}:${obligation.day}`}>
-            <div><strong>{data.events.find(event => event.id === obligation.event_id)?.label ?? kinds[obligation.kind]}</strong>
-              <small>{day(obligation.day)} · {obligation.confirmed ? 'Ожидает оплаты' : 'Требует подтверждения'}</small></div>
+            <div><strong>{'label' in obligation ? obligation.label :
+              data.events.find(event => event.id === obligation.event_id)?.label ?? kinds[obligation.kind]}</strong>
+              <small>{day(obligation.day)} · {'category' in obligation && obligation.category && obligation.category + ' · '}
+                {obligation.confirmed ? 'Ожидает оплаты' : 'Требует подтверждения'}</small></div>
             <b>{money(obligation.amount)}</b>
             <button className="button ghost small" disabled={pending} onClick={() => pay(obligation)}>Оплатить</button>
           </li>
         ))}</ul>
-      </div>}
+      </div>)}
       {edit && <Modal title={editingEvent ? 'Изменить событие' : edit === 'expense' ? 'Добавить расход' : 'Добавить событие'} close={() => { if (!pending) { setEdit(null); setError('') } }}>
         <EventForm event={editingEvent} expenseMode={edit === 'expense'} initialDay={compact ? null : selected} today={data.today} pending={pending} error={error} save={saveEvent} />
       </Modal>}

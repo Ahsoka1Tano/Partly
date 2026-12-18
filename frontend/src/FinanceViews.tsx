@@ -10,12 +10,13 @@ export const kinds = {
 export const frequencies = { once: 'Один раз', weekly: 'Каждую неделю', monthly: 'Каждый месяц' }
 export const statuses = { planned: 'Предварительный план', confirmed: 'Подтверждено в песочнице', recorded: 'Фактическая операция' }
 export type CalendarEvent = {
-  id: number; label: string; mandatory?: boolean; kind: keyof typeof kinds; amount: number; day: string
+  id: number; label: string; category?: string | null; mandatory?: boolean; kind: keyof typeof kinds; amount: number; day: string
   frequency: keyof typeof frequencies; status: keyof typeof statuses; settled_on: string | null; locked: boolean
 }
 
 const eventKindLabel = (event: CalendarEvent) =>
-  event.kind === 'expense' && event.mandatory === false ? 'Необязательный расход' : kinds[event.kind]
+  [event.kind === 'expense' && event.mandatory === false ? 'Необязательный расход' : kinds[event.kind],
+    event.category].filter(Boolean).join(' · ')
 
 const eventKinds = { expense: 'living', income: 'salary', additional: 'income', debt: 'external_debt', savings: 'savings' }
 const icons: Record<string, typeof Wallet> = {
@@ -28,6 +29,7 @@ export function History({ overview, events, compact, showAll }: {
   overview: Overview; events: CalendarEvent[]; compact: boolean; showAll: () => void
 }) {
   const { transactions } = overview
+  const byId = new Map(events.map(event => [event.id, event]))
   // Older ledger rows only have a date, amount and kind. Keep unambiguous matches.
   const key = (kind: string, date: string, amount: number) => [kind, date, Math.abs(amount)].join('/')
   const labels = new Map<string, string | null>()
@@ -47,8 +49,11 @@ export function History({ overview, events, compact, showAll }: {
       {compact && <button className="link" onClick={showAll}>Все <ChevronRight size={16} /></button>}
     </div>
     {transactions.length ? <div className="ledger">{transactions.slice(0, compact ? 4 : undefined).map(t => {
-      const label = t.label ?? labels.get(key(t.kind, t.day, t.amount))
-      const category = t.category ?? ledgerLabels[t.kind] ?? t.kind
+      const event = t.event_id == null ? undefined : byId.get(t.event_id)
+      const label = t.label ?? event?.label ?? labels.get(key(t.kind, t.day, t.amount))
+      const optional = t.kind === 'living' && (t.mandatory ?? event?.mandatory) === false
+      const category = (t.category === undefined ? event?.category : t.category)
+        ?? (optional ? 'Необязательный расход' : ledgerLabels[t.kind] ?? t.kind)
       const Icon = icons[t.kind] ?? ReceiptText
       return <div className="ledger-row" key={t.id}>
         <Icon size={20} aria-hidden="true" />
